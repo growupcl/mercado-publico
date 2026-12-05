@@ -388,3 +388,70 @@ def test_cliente_envia_botones_con_formato_de_meta():
     assert capturado["json"]["type"] == "interactive"
     assert capturado["json"]["interactive"]["action"]["buttons"] == [
         {"type": "reply", "reply": {"id": "VALOR:+:X", "title": "👍 Me sirve"}}]
+
+
+# --- Mensajes libres: la IA interpreta qué quiso decir el cliente ---
+
+class IAIntencion:
+    def __init__(self, intencion="conversacion", numero=None, respuesta="", falla=False):
+        from licita.ia import IntencionMensaje
+
+        self.resultado = IntencionMensaje(intencion=intencion, numero=numero, respuesta=respuesta)
+        self.falla = falla
+        self.mensajes = []
+
+    def interpretar_mensaje(self, texto, contexto):
+        from licita.ia import ErrorIA
+
+        self.mensajes.append((texto, contexto))
+        if self.falla:
+            raise ErrorIA("caída")
+        return self.resultado
+
+
+def _empresa_con_resumen(s, cliente_mp):
+    sincronizar_licitaciones(s, cliente_mp, date(2026, 10, 6))
+    e = Empresa(nombre="Aseo Sur", descripcion="Insumos de aseo", regiones=[], palabras_clave=["aseo"], whatsapp=TEL)
+    s.add(e)
+    s.commit()
+    s.add(Calce(empresa_id=e.id, licitacion_codigo="1234-56-LE26", puntaje=92, razon="Es tu rubro."))
+    s.commit()
+    enviar_resumenes(s, WhatsAppFalso(), momento=MOMENTO)
+    return e
+
+
+def test_mensaje_libre_se_interpreta_y_responde_con_la_funcion(Sesion, cliente_mp):
+    from licita.conversacion import responder
+
+    s = Sesion()
+    e = _empresa_con_resumen(s, cliente_mp)
+    ia = IAIntencion("cambiar_perfil")
+    [texto] = responder(s, e, "texto", "también vendo uniformes, me pueden mandar de eso?", url_publica="https://calza.cl",
+                        momento=MOMENTO, ia=ia)
+    assert "/cuenta/" in texto and "#perfil" in texto
+    assert "Insumos de aseo" in ia.mensajes[0][1] and TEL not in ia.mensajes[0][1]  # contexto sin datos personales
+
+    ia = IAIntencion("ver_licitacion", numero=1)
+    respuesta = responder(s, e, "texto", "quiero ver la primera", momento=MOMENTO, ia=ia)
+    assert "1234-56-LE26" in respuesta[0]
+
+    ia = IAIntencion("conversacion", respuesta="¡Hola! Cada mañana te envío las licitaciones de tu rubro.")
+    [texto] = responder(s, e, "texto", "cómo funciona esto?", momento=MOMENTO, ia=ia)
+    assert texto.startswith("¡Hola! Cada mañana") and "*AYUDA*" in texto
+
+
+def test_baja_interpretada_pide_confirmacion_y_la_ia_caida_muestra_el_menu(Sesion, cliente_mp):
+    from licita.conversacion import TEXTO_AYUDA, responder
+
+    s = Sesion()
+    e = _empresa_con_resumen(s, cliente_mp)
+    [texto] = responder(s, e, "texto", "ya no quiero que me lleguen mensajes", momento=MOMENTO, ia=IAIntencion("dar_de_baja"))
+    assert "responde *BAJA*" in texto and e.whatsapp_activo  # no se da de baja sin la palabra exacta
+
+    assert responder(s, e, "texto", "asdf qwerty", momento=MOMENTO, ia=IAIntencion(falla=True)) == [TEXTO_AYUDA]
+    assert responder(s, e, "texto", "asdf qwerty", momento=MOMENTO) == [TEXTO_AYUDA]  # sin IA, como antes
+
+    ia = IAIntencion()
+    assert responder(s, e, "texto", "Gracias!", momento=MOMENTO, ia=ia) == ["¡De nada! 🙌 Cualquier cosa, escríbeme."]
+    assert responder(s, e, "texto", "ayuda", momento=MOMENTO, ia=ia) == [TEXTO_AYUDA]
+    assert ia.mensajes == []  # lo simple no gasta IA

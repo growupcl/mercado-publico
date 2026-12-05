@@ -21,7 +21,7 @@ from .radar import previsiones, texto_radar
 from .semaforo import texto_semaforo
 from .analisis import DocumentoInvalido, LimiteAlcanzado, ServicioAnalisis, detectar_codigo, textos_analisis
 from .db import AnalisisBases, Calce, Empresa, Licitacion, MensajeWhatsApp, ahora, hora_chile
-from .ia import ErrorIA
+from .ia import AsistenteIA, ErrorIA
 from .planes import PLANES, PLANES_CON_COMPRA_AGIL, PLANES_CON_PRECIOS
 from .publico import REGIONES_PUBLICAS, buscar, cargar_abiertas
 from .precios import informe_precios, texto_precios
@@ -34,6 +34,13 @@ log = logging.getLogger(__name__)
 
 PALABRAS_BAJA = {"baja", "stop", "detener", "cancelar", "no mas", "no más"}
 PALABRAS_ALTA = {"alta", "activar", "reanudar"}
+PALABRAS_AYUDA = {"ayuda", "menu", "menú", "?", "opciones", "comandos"}
+AGRADECIMIENTOS = {"gracias", "muchas gracias", "ok", "oki", "okay", "listo", "perfecto", "genial", "dale", "vale",
+                   "👍", "🙏", "🙌", "excelente", "buenisimo", "buenísimo", "bacan", "bacán"}
+LARGO_MAXIMO_INTERPRETAR = 1000
+# Lo que el cliente quiso decir → el comando que ya sabemos responder.
+COMANDO_DE_INTENCION = {"ver_resumen": "todas", "cambiar_perfil": "perfil", "cuenta": "cuenta", "agenda": "agenda",
+                        "precios": "precios", "se_viene": "se viene"}
 
 TEXTO_AYUDA = (
     "Soy el asistente de Calza 🤖\n\n"
@@ -247,8 +254,12 @@ def responder(
     analisis: ServicioAnalisis | None = None,
     url_publica: str = "",
     momento: datetime | None = None,
+    ia: AsistenteIA | None = None,
 ) -> list[str | Botones]:
-    """Decide la respuesta (uno o más mensajes) para un mensaje de texto o botón de una empresa registrada."""
+    """Decide la respuesta (uno o más mensajes) para un mensaje de texto o botón de una empresa registrada.
+
+    Primero los botones y las palabras clave; si el cliente escribió con sus propias palabras y hay IA, se interpreta
+    qué quiso decir en vez de responder con el menú completo."""
     momento = momento or ahora()
     texto = contenido.strip()
     comando = texto.lower()
@@ -292,6 +303,12 @@ def responder(
     if texto == "VER_TODAS" or comando == "todas":
         filas = ultimo_resumen(session, empresa)
         return [texto_resumen(empresa, filas) if filas else "Todavía no tienes un resumen. Te enviaré el próximo mañana temprano."]
+
+    if comando in PALABRAS_AYUDA:
+        return [TEXTO_AYUDA]
+
+    if comando.strip("!¡. ") in AGRADECIMIENTOS:
+        return ["¡De nada! 🙌 Cualquier cosa, escríbeme."]
 
     if comando in PALABRAS_BAJA:
         empresa.whatsapp_activo = False
@@ -339,7 +356,44 @@ def responder(
                 log.warning("No se pudo responder la pregunta sobre bases: %s", e)
                 return ["No pude responder esa pregunta ahora. Inténtalo de nuevo en unos minutos."]
 
+    if tipo == "texto" and ia is not None and 2 < len(texto) <= LARGO_MAXIMO_INTERPRETAR:
+        return _interpretar(session, empresa, texto, ia, analisis=analisis, url_publica=url_publica, momento=momento)
+
     return [TEXTO_AYUDA]
+
+
+def _contexto_cliente(session: Session, empresa: Empresa) -> str:
+    """Lo que la IA necesita saber del cliente para entender su mensaje (sin datos personales)."""
+    filas = ultimo_resumen(session, empresa)
+    return (f"Vende: {empresa.descripcion[:300]}\n"
+            f"Plan: {PLANES[empresa.plan].nombre if empresa.plan in PLANES else empresa.plan}\n"
+            f"Licitaciones en su último resumen: {len(filas)}")
+
+
+def _interpretar(session: Session, empresa: Empresa, texto: str, ia: AsistenteIA, *,
+                 analisis: ServicioAnalisis | None, url_publica: str, momento: datetime) -> list[str | Botones]:
+    """Mensaje libre: la IA dice qué quiso hacer y se responde con la función que corresponde."""
+    try:
+        intencion = ia.interpretar_mensaje(texto, _contexto_cliente(session, empresa))
+    except (ErrorIA, anthropic.APIError) as e:
+        log.warning("No se pudo interpretar un mensaje de la empresa #%s: %s", empresa.id, e)
+        return [TEXTO_AYUDA]
+
+    def como_comando(comando: str) -> list[str | Botones]:
+        return responder(session, empresa, "texto", comando, analisis=analisis, url_publica=url_publica, momento=momento)
+
+    if intencion.intencion in COMANDO_DE_INTENCION:
+        return como_comando(COMANDO_DE_INTENCION[intencion.intencion])
+    if intencion.intencion == "ver_licitacion" and intencion.numero:
+        return como_comando(str(intencion.numero))
+    if intencion.intencion == "dar_de_baja":
+        # No se da de baja por una interpretación: que lo confirme con la palabra exacta.
+        return ["¿Quieres dejar de recibir los resúmenes por WhatsApp? Si es así, responde *BAJA*.\n\n"
+                "Si lo que pasa es que te llegan licitaciones que no son lo tuyo, escribe *PERFIL* y lo ajustamos."]
+    respuesta = intencion.respuesta.strip()
+    if not respuesta:
+        return [TEXTO_AYUDA]
+    return [f"{respuesta}\n\nEscribe *AYUDA* para ver todo lo que puedo hacer."]
 
 
 def procesar_documento(
@@ -428,6 +482,7 @@ def procesar_webhook(
     analisis: ServicioAnalisis | None = None,
     url_publica: str = "",
     momento: datetime | None = None,
+    ia: AsistenteIA | None = None,
 ) -> int:
     """Procesa un webhook de Meta y responde cada mensaje. Devuelve cuántos mensajes entrantes respondió."""
     momento = momento or ahora()
@@ -479,7 +534,8 @@ def procesar_webhook(
             if tipo == "documento":
                 procesar_documento(session, wa, empresa, msg, analisis=analisis, momento=momento, enviar=enviar)
             else:
-                for texto in responder(session, empresa, tipo, contenido, analisis=analisis, url_publica=url_publica, momento=momento):
+                for texto in responder(session, empresa, tipo, contenido, analisis=analisis, url_publica=url_publica,
+                                       momento=momento, ia=ia):
                     enviar(texto)
         if enviados:
             respondidos += 1

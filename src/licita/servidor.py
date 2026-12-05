@@ -17,6 +17,7 @@ from sqlalchemy.orm import sessionmaker
 
 from .analisis import ServicioAnalisis
 from .conversacion import procesar_webhook
+from .ia import AsistenteIA
 from .whatsapp import ClienteWhatsApp, verificar_firma
 
 log = logging.getLogger(__name__)
@@ -55,6 +56,7 @@ def crear_app(
     url_publica: str = "",
     permitir_sin_firma: bool = False,
     router_web: APIRouter | None = None,
+    ia: AsistenteIA | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Calza")
     app.state.Sesion = Sesion
@@ -92,7 +94,7 @@ def crear_app(
             with Sesion() as s:
                 procesar_webhook(
                     s, wa, payload, url_registro=url_registro, phone_number_id=phone_number_id, analisis=analisis,
-                    url_publica=url_publica,
+                    url_publica=url_publica, ia=ia,
                 )
         except Exception:
             log.exception("Error procesando webhook de WhatsApp")

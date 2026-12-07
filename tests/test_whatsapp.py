@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from licita.conversacion import procesar_webhook
-from licita.db import Calce, Empresa, MensajeWhatsApp
+from licita.db import Calce, Empresa, MensajeWhatsApp, ahora
 from licita.notificaciones import enviar_resumenes
 from licita.servidor import crear_app
 from licita.sync import sincronizar_licitaciones
@@ -193,8 +193,23 @@ def test_baja_y_alta(escenario):
 def test_numero_no_registrado(escenario):
     s, _ = escenario
     wa = WhatsAppFalso()
-    procesar_webhook(s, wa, mensaje_entrante("hola", de="56911111111"), url_registro="https://calza.cl", momento=MOMENTO)
-    assert wa.enviados == [("texto", "56911111111", "Hola 👋 Este número no está registrado en Calza. Puedes inscribirte en https://calza.cl")]
+    ahora_ = ahora()  # los mensajes se registran con la hora real
+    procesar_webhook(s, wa, mensaje_entrante("hola", de="56911111111"), url_registro="https://calza.cl/registro", momento=ahora_)
+    [(_, telefono, presentacion)] = wa.enviados
+    assert telefono == "56911111111"
+    assert "Soy Calza" in presentacion and "https://calza.cl/registro" in presentacion
+    assert "días gratis" in presentacion and "otro número" in presentacion
+    # Si sigue escribiendo el mismo día, no se repite la presentación: basta con el enlace.
+    procesar_webhook(s, wa, mensaje_entrante("y cuánto cuesta?", de="56911111111"), url_registro="https://calza.cl/registro",
+                     momento=ahora_)
+    assert wa.enviados[-1][2] == "Para usar Calza primero necesito registrar tu número. Inscríbete aquí: https://calza.cl/registro 🙌"
+    # Al día siguiente vuelve a presentarse.
+    for m in s.query(MensajeWhatsApp):
+        m.creado_en -= timedelta(days=1)
+    s.commit()
+    procesar_webhook(s, wa, mensaje_entrante("hola", de="56911111111"), url_registro="https://calza.cl/registro",
+                     momento=ahora_)
+    assert "Soy Calza" in wa.enviados[-1][2]
 
 
 def test_solo_responde_mensajes_dirigidos_al_numero_de_licita(escenario):
@@ -455,3 +470,49 @@ def test_baja_interpretada_pide_confirmacion_y_la_ia_caida_muestra_el_menu(Sesio
     assert responder(s, e, "texto", "Gracias!", momento=MOMENTO, ia=ia) == ["¡De nada! 🙌 Cualquier cosa, escríbeme."]
     assert responder(s, e, "texto", "ayuda", momento=MOMENTO, ia=ia) == [TEXTO_AYUDA]
     assert ia.mensajes == []  # lo simple no gasta IA
+
+
+def _ya_avisadas_hace(s, dias):
+    for c in s.query(Calce):
+        c.notificado, c.notificado_en = True, MOMENTO - timedelta(days=dias)
+    s.commit()
+
+
+def test_dias_sin_novedades_avisa_que_sigue_buscando_una_vez_por_semana(escenario):
+    s, e = escenario
+    _ya_avisadas_hace(s, 6)
+    e.ultimo_mensaje_entrante = MOMENTO - timedelta(hours=2)  # ventana abierta: el texto es gratis
+    s.commit()
+    wa = WhatsAppFalso()
+    r = enviar_resumenes(s, wa, momento=MOMENTO)
+    assert (r.sin_novedades, r.avisos_sin_novedades, r.plantillas) == (1, 1, 0)
+    [(tipo, telefono, texto)] = wa.enviados
+    assert tipo == "texto" and "no apareció ninguna licitación nueva" in texto and "*PERFIL*" in texto
+    assert e.aviso_sin_novedades_en == MOMENTO
+    # Al día siguiente no se repite.
+    e.ultimo_mensaje_entrante = MOMENTO + timedelta(days=1)
+    s.commit()
+    assert enviar_resumenes(s, wa, momento=MOMENTO + timedelta(days=1, hours=1)).avisos_sin_novedades == 0
+
+
+def test_sin_novedades_hace_poco_o_sin_canal_gratis_no_avisa(escenario):
+    s, e = escenario
+    _ya_avisadas_hace(s, 2)
+    e.ultimo_mensaje_entrante = MOMENTO - timedelta(hours=2)
+    s.commit()
+    wa = WhatsAppFalso()
+    assert enviar_resumenes(s, wa, momento=MOMENTO).avisos_sin_novedades == 0  # solo 2 días sin novedades
+    _ya_avisadas_hace(s, 6)
+    e.ultimo_mensaje_entrante = None  # ventana cerrada y sin correo: no se paga una plantilla por esto
+    s.commit()
+    assert enviar_resumenes(s, wa, momento=MOMENTO).avisos_sin_novedades == 0
+    assert wa.enviados == [] and e.aviso_sin_novedades_en is None
+    # Con correo, el aviso llega por ahí, con su enlace de baja.
+    e.email = "contacto@aseosur.cl"
+    s.commit()
+    correo = CorreoFalso()
+    r = enviar_resumenes(s, wa, momento=MOMENTO, correo=correo, url_publica="https://calza.cl")
+    assert r.avisos_sin_novedades == 1 and wa.enviados == []
+    [(para, asunto, texto, html, encabezados)] = correo.enviados
+    assert asunto == "Sigo buscando licitaciones para Aseo Sur" and html is None
+    assert f"https://calza.cl/correo/baja/{e.token_correo}" in texto and "List-Unsubscribe" in encabezados

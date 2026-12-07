@@ -153,7 +153,8 @@ def cmd_whatsapp_enviar(args, config: Config, Sesion) -> int:
             idioma=config.whatsapp_idioma, umbral=args.umbral, correo=_correo(config), url_publica=config.url_publica,
             whatsapp_publico=config.whatsapp_publico,
         )
-    print(f"Plantillas: {r.plantillas} · Textos gratis (ventana abierta): {r.textos} · Sin novedades: {r.sin_novedades} · Errores: {r.errores}")
+    print(f"Plantillas: {r.plantillas} · Textos gratis (ventana abierta): {r.textos} · Sin novedades: {r.sin_novedades} "
+          f"(avisadas: {r.avisos_sin_novedades}) · Errores: {r.errores}")
     print(f"Correos: {r.correos} · Errores de correo: {r.errores_correo}")
     # Un número con problemas no es una falla; que no salga ni la mitad, sí (deploy/tareas.sh avisa por correo).
     enviados = r.plantillas + r.textos

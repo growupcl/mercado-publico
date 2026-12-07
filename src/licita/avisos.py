@@ -15,11 +15,11 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .correo import ClienteCorreo, ErrorCorreo
-from .db import Empresa, MandatoPago, Pago, Suscripcion, ahora
+from .db import Calce, Empresa, MandatoPago, Pago, Postulacion, Suscripcion, ahora
 from .notificaciones import registrar, ventana_abierta
 from .planes import PLANES
 from .plantillas_whatsapp import COBRO_RECHAZADO, FIN_PRUEBA, SUSCRIPCION_TERMINADA
@@ -217,16 +217,46 @@ def _texto_fundador(fundador: bool) -> str:
             "al mes de por vida (solo para los primeros clientes).")
 
 
-def mensajes_fin_prueba(empresa: Empresa, termina: str, enlace: str, fundador: bool) -> tuple[str, str, str, str]:
+def _cantidad(n: int, singular: str, plural: str) -> str:
+    return f"{n} {singular if n == 1 else plural}"
+
+
+def logros_prueba(session: Session, empresa: Empresa) -> str:
+    """Lo que Calza hizo por la empresa hasta ahora, en una frase, para el aviso de fin de prueba: que vea el valor
+    antes de decidir. Si no le llegó nada, se lo decimos y le ofrecemos ajustar su perfil."""
+    avisadas = session.scalar(select(func.count()).select_from(Calce).where(
+        Calce.empresa_id == empresa.id, Calce.notificado.is_(True))) or 0
+    if not avisadas:
+        return ("En estos días no aparecieron licitaciones que calcen con tu perfil. Si quieres que te lleguen más, "
+                "amplía lo que vendes o tus regiones: escribe PERFIL a nuestro WhatsApp.")
+    sirven = session.scalar(select(func.count()).select_from(Calce).where(
+        Calce.empresa_id == empresa.id, Calce.valoracion == 1)) or 0
+    postula = session.scalar(select(func.count()).select_from(Postulacion).where(
+        Postulacion.empresa_id == empresa.id)) or 0
+    partes = [f"En tu prueba te avisé {_cantidad(avisadas, 'licitación que calza', 'licitaciones que calzan')} "
+              "con tu negocio"]
+    if sirven:
+        partes.append(_cantidad(sirven, "te sirvió", "te sirvieron"))
+    if postula:
+        partes.append(f"agendaste {postula} para postular")
+    frase = partes[0] if len(partes) == 1 else ", ".join(partes[:-1]) + " y " + partes[-1]
+    return frase + "."
+
+
+def mensajes_fin_prueba(empresa: Empresa, termina: str, enlace: str, fundador: bool,
+                        logros: str = "") -> tuple[str, str, str, str]:
     """(texto de WhatsApp, asunto, texto y html del correo) del aviso de que la prueba termina pronto."""
     fundador_txt = _texto_fundador(fundador)
-    whatsapp = (f"Hola {empresa.nombre}, tu prueba gratuita de Calza termina el {termina}. Para seguir recibiendo "
+    whatsapp = (f"Hola {empresa.nombre}, tu prueba gratuita de Calza termina el {termina}."
+                + (f" {logros}" if logros else "") +
+                "\n\nPara seguir recibiendo "
                 "cada mañana las licitaciones que calzan con tu negocio, elige tu plan aquí (enlace privado):\n"
                 f"{enlace}" + (f"\n\n{fundador_txt}" if fundador_txt else "") +
                 "\n\nSi te suscribes ahora no pierdes días de prueba: el primer cobro es al terminarla.")
     asunto = f"Tu prueba de Calza termina el {termina}"
     texto = (f"Hola {empresa.nombre}:\n\nTu prueba gratuita de Calza termina el {termina}. Desde ese día dejas de "
              "recibir el resumen diario de licitaciones por WhatsApp.\n\n"
+             + (f"{logros}\n\n" if logros else "") +
              f"Para seguir recibiéndolo, elige tu plan desde tu cuenta:\n\n{enlace}\n\n"
              + (f"{fundador_txt}\n" if fundador_txt else "") +
              "Si te suscribes ahora no pierdes días de prueba: el primer cobro es al terminarla.\n\n"
@@ -234,8 +264,10 @@ def mensajes_fin_prueba(empresa: Empresa, termina: str, enlace: str, fundador: b
              "Saludos,\nEquipo Calza · hola@calza.cl")
     e = html.escape
     parrafos = [f"Tu prueba gratuita de Calza termina el <strong>{e(termina)}</strong>. Desde ese día dejas de "
-                "recibir el resumen diario de licitaciones por WhatsApp.",
-                "Para seguir recibiéndolo, elige tu plan desde tu cuenta. Si te suscribes ahora no pierdes días de "
+                "recibir el resumen diario de licitaciones por WhatsApp."]
+    if logros:
+        parrafos.append(f"<strong>{e(logros)}</strong>")
+    parrafos += ["Para seguir recibiéndolo, elige tu plan desde tu cuenta. Si te suscribes ahora no pierdes días de "
                 "prueba: el primer cobro es al terminarla."]
     if fundador_txt:
         parrafos.append(e(fundador_txt))
@@ -355,7 +387,8 @@ def avisar_fin_de_prueba(
                                                                          mandato.monto, enlace)
             plantilla, parametros = None, []
         else:
-            texto_wa, asunto, texto, cuerpo_html = mensajes_fin_prueba(empresa, termina, enlace, fundador)
+            texto_wa, asunto, texto, cuerpo_html = mensajes_fin_prueba(empresa, termina, enlace, fundador,
+                                                                       logros_prueba(session, empresa))
             plantilla, parametros = FIN_PRUEBA, [empresa.nombre, termina]
         ok_wa, ok_correo = _enviar_aviso(
             session, wa, correo, empresa, texto_wa=texto_wa, plantilla=plantilla, parametros=parametros,

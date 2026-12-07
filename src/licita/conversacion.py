@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Iterator
 
 from sqlalchemy import select
@@ -472,6 +472,29 @@ def tipo_de_archivo(mime: str, nombre: str) -> str | None:
     return None
 
 
+# A un número no registrado se le presenta Calza una vez al día; si sigue escribiendo, basta con el enlace.
+PRESENTACION_CADA = timedelta(hours=20)
+
+
+def respuesta_no_registrado(session: Session, telefono: str, url_registro: str, momento: datetime) -> str:
+    """Respuesta a quien escribe desde un número que no está en Calza: puede ser un interesado que llegó por un
+    contacto o un cliente que escribe desde otro teléfono, así que se le cuenta qué es Calza y cómo seguir."""
+    from .planes import DIAS_PRUEBA
+
+    inscribete = f"Inscríbete aquí: {url_registro}" if url_registro else "Inscríbete en calza.cl"
+    ya_presentado = session.scalar(select(MensajeWhatsApp.id).where(
+        MensajeWhatsApp.empresa_id.is_(None), MensajeWhatsApp.telefono == telefono,
+        MensajeWhatsApp.direccion == "saliente", MensajeWhatsApp.creado_en >= momento - PRESENTACION_CADA,
+    ).limit(1))
+    if ya_presentado:
+        return f"Para usar Calza primero necesito registrar tu número. {inscribete} 🙌"
+    return ("Hola 👋 Soy Calza. Cada mañana te aviso por WhatsApp las licitaciones y Compras Ágiles de Mercado "
+            "Público que calzan con lo que vende tu empresa, y te explico en simple qué piden y cuándo cierran.\n\n"
+            f"Este número todavía no está registrado. {inscribete} (toma 2 minutos y tienes {DIAS_PRUEBA} días "
+            "gratis).\n\n"
+            "¿Ya tienes cuenta con otro número? Escríbeme desde ese número, o pídenos el cambio a hola@calza.cl.")
+
+
 def procesar_webhook(
     session: Session,
     wa: ClienteWhatsApp,
@@ -516,10 +539,7 @@ def procesar_webhook(
                 log.warning("No se pudo responder a %s: %s", telefono, e)
 
         if empresa is None:
-            respuesta = "Hola 👋 Este número no está registrado en Calza."
-            if url_registro:
-                respuesta += f" Puedes inscribirte en {url_registro}"
-            enviar(respuesta)
+            enviar(respuesta_no_registrado(session, telefono, url_registro, momento))
         else:
             empresa.ultimo_mensaje_entrante = momento
             if activar_prueba_por_whatsapp(session, empresa, momento) is not None:

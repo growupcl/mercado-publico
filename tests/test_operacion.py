@@ -49,7 +49,7 @@ def test_resumen_falla_si_no_sale_ni_la_mitad(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'cli.db'}")
-    resultado = SimpleNamespace(plantillas=0, textos=1, sin_novedades=0, errores=0, correos=0, errores_correo=0)
+    resultado = SimpleNamespace(plantillas=0, textos=1, sin_novedades=0, avisos_sin_novedades=0, errores=0, correos=0, errores_correo=0)
     monkeypatch.setattr("licita.notificaciones.enviar_resumenes", lambda *a, **kw: resultado)
     assert main(["whatsapp-enviar"]) == 0
     resultado.errores = 1  # 1 error y 1 enviado: la mitad no salió

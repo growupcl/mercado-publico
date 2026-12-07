@@ -14,10 +14,10 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .db import Empresa, MensajeWhatsApp, ahora
+from .db import Calce, Empresa, Licitacion, MensajeWhatsApp, ahora
 from .plantillas_whatsapp import PAYLOADS_RESUMEN, PLANTILLAS, RESUMEN_DIARIO
 from .correo import ClienteCorreo, ErrorCorreo
 from .resumen import Fila, correo_resumen, formato_cierre, marcar_enviados, seleccionar_calces, texto_resumen
@@ -28,12 +28,18 @@ log = logging.getLogger(__name__)
 # Margen de seguridad: tratamos la ventana como de 23 h para no rozar el límite de Meta.
 VENTANA = timedelta(hours=23)
 
+# Si pasan estos días sin licitaciones para la empresa, se le avisa que Calza sigue buscando (para que no crea que
+# dejó de funcionar) y cómo ampliar su perfil. Como mucho una vez cada AVISO_SIN_NOVEDADES_CADA.
+DIAS_SIN_NOVEDADES = timedelta(days=5)
+AVISO_SIN_NOVEDADES_CADA = timedelta(days=7)
+
 
 @dataclass
 class ResumenEnvio:
     plantillas: int = 0
     textos: int = 0
     sin_novedades: int = 0
+    avisos_sin_novedades: int = 0
     errores: int = 0
     correos: int = 0
     errores_correo: int = 0
@@ -69,6 +75,58 @@ def enlace_baja_correo(empresa: Empresa, url_publica: str) -> str:
     return f"{url_publica.rstrip('/')}/correo/baja/{empresa.token_correo}"
 
 
+def textos_sin_novedades(empresa: Empresa, revisadas: int) -> tuple[str, str, str]:
+    """(texto de WhatsApp, asunto y texto del correo) de "estos días no hubo licitaciones para ti"."""
+    revise = f" (revisé {revisadas:,} publicaciones nuevas de Mercado Público)".replace(",", ".") if revisadas else ""
+    whatsapp = (f"Hola {empresa.nombre} 👋 Estos días no apareció ninguna licitación nueva que calce con tu "
+                f"negocio{revise}. Sigo buscando cada día y te aviso apenas aparezca una.\n\n"
+                "Si quieres recibir más oportunidades, amplía lo que vendes o tus regiones: responde *PERFIL*.")
+    asunto = f"Sigo buscando licitaciones para {empresa.nombre}"
+    texto = (f"Hola {empresa.nombre}:\n\nEstos días no apareció ninguna licitación nueva que calce con tu negocio"
+             f"{revise}. Sigo buscando cada día y te aviso apenas aparezca una.\n\n"
+             "Si quieres recibir más oportunidades, amplía lo que vendes o tus regiones desde tu cuenta, escribe "
+             "PERFIL a nuestro WhatsApp o responde este correo y te ayudamos.\n\n"
+             "Saludos,\nEquipo Calza · hola@calza.cl")
+    return whatsapp, asunto, texto
+
+
+def avisar_sin_novedades(session: Session, wa: ClienteWhatsApp | None, empresa: Empresa, *, momento: datetime,
+                         correo: ClienteCorreo | None = None, url_publica: str = "") -> bool:
+    """Avisa a la empresa que hace días no hay licitaciones para ella. Por WhatsApp solo si la ventana de 24 h está
+    abierta (es gratis y no requiere plantilla); si no, por correo. Devuelve True si salió por algún canal."""
+    if empresa.aviso_sin_novedades_en is not None and momento - empresa.aviso_sin_novedades_en < AVISO_SIN_NOVEDADES_CADA:
+        return False
+    ultimo = session.scalar(select(func.max(Calce.notificado_en)).where(Calce.empresa_id == empresa.id))
+    if momento - (ultimo or empresa.creada_en) < DIAS_SIN_NOVEDADES:
+        return False
+    revisadas = session.scalar(select(func.count()).select_from(Licitacion).where(
+        Licitacion.fecha_publicacion >= momento - DIAS_SIN_NOVEDADES)) or 0
+    texto_wa, asunto, texto = textos_sin_novedades(empresa, revisadas)
+    enviado = False
+    if wa is not None and empresa.whatsapp and empresa.whatsapp_activo and ventana_abierta(empresa, momento):
+        try:
+            wamid = wa.enviar_texto(empresa.whatsapp, texto_wa)
+            registrar(session, empresa, empresa.whatsapp, "saliente", "texto", texto_wa, wamid)
+            enviado = True
+        except ErrorWhatsApp as e:
+            log.warning("No se pudo enviar el aviso sin novedades a la empresa #%s: %s", empresa.id, e)
+    if not enviado and correo is not None and empresa.email and empresa.resumen_por_correo:
+        encabezados = None
+        if url_publica:
+            baja = enlace_baja_correo(empresa, url_publica)
+            texto += f"\n\nPara dejar de recibir estos correos: {baja}"
+            encabezados = {"List-Unsubscribe": f"<{baja}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
+        try:
+            correo.enviar(empresa.email, asunto, texto, encabezados=encabezados)
+            enviado = True
+        except ErrorCorreo as e:
+            log.warning("No se pudo enviar el aviso sin novedades por correo a la empresa #%s: %s", empresa.id, e)
+    if enviado:
+        empresa.aviso_sin_novedades_en = momento
+        session.commit()
+    return enviado
+
+
 def enviar_resumenes(
     session: Session,
     wa: ClienteWhatsApp | None,
@@ -95,6 +153,8 @@ def enviar_resumenes(
         filas = seleccionar_calces(session, empresa, umbral=umbral, maximo=maximo, momento=momento)
         if not filas:
             resultado.sin_novedades += 1
+            if avisar_sin_novedades(session, wa, empresa, momento=momento, correo=correo, url_publica=url_publica):
+                resultado.avisos_sin_novedades += 1
             continue
         enviado = False
         if wa is not None and empresa.whatsapp and empresa.whatsapp_activo:

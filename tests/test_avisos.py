@@ -300,6 +300,7 @@ def test_avisa_dos_dias_antes_de_que_termine_la_prueba_una_sola_vez(en_prueba):
     [(para, asunto, texto, html)] = correo.enviados
     assert para == "contacto@aseosur.cl" and asunto == f"Tu prueba de Calza termina el {fecha_larga(fin)}"
     assert "precio fundador de $39.990" in texto and "precio fundador de $39.990" in html
+    assert "no aparecieron licitaciones que calcen con tu perfil" in texto and "PERFIL" in texto
     enlace = texto.split("https://calza.cl/cuenta/")[1].split()[0]
     assert cliente.get(f"/cuenta/{enlace}").status_code == 200 and f'href="https://calza.cl/cuenta/{enlace}"' in html
     assert _avisar(Sesion, wa, correo, fin - timedelta(days=1)).total == 0  # no se repite
@@ -317,6 +318,30 @@ def test_con_ventana_abierta_el_aviso_va_como_texto_con_enlace(en_prueba):
     assert cliente.get(texto.split("https://calza.cl")[1].split()[0]).status_code == 200
     with Sesion() as s:
         assert "/cuenta/" not in s.query(MensajeWhatsApp).filter_by(direccion="saliente").one().contenido
+
+
+def test_el_aviso_de_fin_de_prueba_cuenta_lo_que_calza_encontro(en_prueba):
+    from licita.avisos import logros_prueba
+    from licita.db import Calce, Licitacion, Postulacion
+
+    cliente, Sesion, wa, correo, fin = en_prueba
+    with Sesion() as s:
+        e = s.query(Empresa).one()
+        s.add_all([Licitacion(codigo=f"L-{i}") for i in range(4)])
+        s.flush()
+        s.add_all([Calce(empresa_id=e.id, licitacion_codigo=f"L-{i}", puntaje=80, notificado=i < 3,
+                         valoracion=1 if i == 0 else None) for i in range(4)])
+        s.add(Postulacion(empresa_id=e.id, licitacion_codigo="L-0"))
+        s.commit()
+        assert logros_prueba(s, e) == ("En tu prueba te avisé 3 licitaciones que calzan con tu negocio, "
+                                       "1 te sirvió y agendaste 1 para postular.")
+        s.query(Postulacion).delete()
+        s.query(Calce).update({"valoracion": None})
+        s.commit()
+        assert logros_prueba(s, e) == "En tu prueba te avisé 3 licitaciones que calzan con tu negocio."
+    _avisar(Sesion, wa, correo, fin - timedelta(days=1))
+    [(_, _, texto, html)] = correo.enviados
+    assert "te avisé 3 licitaciones" in texto and "te avisé 3 licitaciones" in html
 
 
 def test_con_tarjeta_registrada_avisa_el_primer_cobro(en_prueba):

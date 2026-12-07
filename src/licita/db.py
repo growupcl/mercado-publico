@@ -118,6 +118,8 @@ class Empresa(Base):
     contexto_actualizado_en: Mapped[datetime | None] = mapped_column(DateTime)
     # Por dónde llegó al registrarse: "sitio|primera página" (p. ej. "google.com|/licitacion/5180-41-LE26").
     origen: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    # Último "estos días no hubo licitaciones para ti": se envía como mucho una vez por semana.
+    aviso_sin_novedades_en: Mapped[datetime | None] = mapped_column(DateTime)
     creada_en: Mapped[datetime] = mapped_column(DateTime, default=ahora)
 
 

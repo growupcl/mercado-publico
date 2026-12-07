@@ -26,7 +26,7 @@ from .planes import PLANES, PLANES_CON_COMPRA_AGIL, PLANES_CON_PRECIOS
 from .publico import REGIONES_PUBLICAS, buscar, cargar_abiertas
 from .precios import informe_precios, texto_precios
 from .notificaciones import VENTANA, registrar
-from .suscripciones import activar_prueba_por_whatsapp, generar_token, suscripcion_de
+from .suscripciones import ErrorRegistro, activar_prueba_por_whatsapp, actualizar_perfil, generar_token, suscripcion_de
 from .resumen import MESES, texto_detalle, texto_resumen, ultimo_resumen
 from .whatsapp import ClienteWhatsApp, ErrorWhatsApp, normalizar_telefono
 
@@ -274,6 +274,9 @@ def responder(
             return ["No encontré esa licitación. Escribe *TODAS* para ver tu último resumen."]
         return [_detalle(session, empresa, *fila, momento), pregunta_valoracion(fila[0])]
 
+    if tipo == "boton" and texto in (PERFIL_SI, PERFIL_NO):
+        return _confirmar_perfil(session, empresa, texto == PERFIL_SI, ia=ia)
+
     if tipo == "boton" and (texto.startswith("VALOR:") or texto.startswith("MOTIVO:")):
         return _valorar(session, empresa, texto, momento)
 
@@ -329,9 +332,10 @@ def responder(
         if not url_publica:
             return ["Escríbenos a hola@calza.cl y te ayudamos a cambiar tu perfil."]
         token = generar_token(empresa)
-        return [f"✏️ Aquí puedes cambiar qué vende tu empresa, tus regiones y tu monto máximo:\n{url_publica}/cuenta/{token}#perfil\n\n"
-                "Desde el próximo ciclo te buscamos licitaciones con tu perfil nuevo. "
-                "No compartas el enlace: funciona como una contraseña."]
+        return ["✏️ Cuéntame en un mensaje qué vende o hace tu empresa, lo más preciso posible (por ejemplo: "
+                "«cortes y perforaciones de hormigón para obras»), y ajusto tu búsqueda aquí mismo.\n\n"
+                f"Para cambiar tus regiones o tu monto máximo, usa tu enlace privado:\n{url_publica}/cuenta/{token}#perfil\n"
+                "No lo compartas: funciona como una contraseña."]
 
     if comando in ("precios", "precio"):
         return [_precios(session, empresa, momento)]
@@ -356,6 +360,13 @@ def responder(
                 log.warning("No se pudo responder la pregunta sobre bases: %s", e)
                 return ["No pude responder esa pregunta ahora. Inténtalo de nuevo en unos minutos."]
 
+    if tipo == "audio":
+        return ["🎧 Todavía no puedo escuchar audios. ¿Me lo escribes en un mensaje?\n\n"
+                "Si es sobre las licitaciones que te llegan, cuéntame qué vende o hace tu empresa y ajusto tu búsqueda."]
+    if tipo in ("image", "video", "sticker"):
+        return ["Todavía no puedo ver imágenes ni videos. Si son las bases de una licitación, envíamelas en PDF o Word; "
+                "si es otra cosa, escríbemela en un mensaje. 🙌"]
+
     if tipo == "texto" and ia is not None and 2 < len(texto) <= LARGO_MAXIMO_INTERPRETAR:
         return _interpretar(session, empresa, texto, ia, analisis=analisis, url_publica=url_publica, momento=momento)
 
@@ -365,9 +376,38 @@ def responder(
 def _contexto_cliente(session: Session, empresa: Empresa) -> str:
     """Lo que la IA necesita saber del cliente para entender su mensaje (sin datos personales)."""
     filas = ultimo_resumen(session, empresa)
-    return (f"Vende: {empresa.descripcion[:300]}\n"
+    return (f"Vende: {empresa.descripcion[:600]}\n"
             f"Plan: {PLANES[empresa.plan].nombre if empresa.plan in PLANES else empresa.plan}\n"
             f"Licitaciones en su último resumen: {len(filas)}")
+
+
+PERFIL_SI, PERFIL_NO = "PERFIL:SI", "PERFIL:NO"
+LARGO_MINIMO_PERFIL = 20  # el mismo mínimo que pide el formulario de la cuenta
+LARGO_MAXIMO_PERFIL = 600
+
+
+def _proponer_perfil(empresa: Empresa, perfil: str) -> Botones:
+    """Lo que la IA entendió que vende la empresa: se guarda y se pide confirmación antes de cambiar la búsqueda."""
+    empresa.perfil_propuesto = " ".join(perfil.split())[:LARGO_MAXIMO_PERFIL]
+    return Botones(f"Entendí que tu empresa se dedica a:\n\n*{empresa.perfil_propuesto}*\n\n"
+                   "¿Busco tus licitaciones con esta descripción? Así te llegan solo las que son de lo tuyo.",
+                   [(PERFIL_SI, "✅ Sí, úsala"), (PERFIL_NO, "✏️ No, déjalo")])
+
+
+def _confirmar_perfil(session: Session, empresa: Empresa, acepta: bool, *, ia: AsistenteIA | None) -> list[str]:
+    propuesto, empresa.perfil_propuesto = empresa.perfil_propuesto, ""
+    if not acepta:
+        return ["Ok, no cambié nada. Cuando quieras, escríbeme con tus palabras qué vende o hace tu empresa."]
+    if not propuesto:
+        return ["No tengo un cambio pendiente. Escríbeme con tus palabras qué vende o hace tu empresa y lo ajusto."]
+    try:
+        actualizar_perfil(session, empresa, descripcion=propuesto, regiones=list(empresa.regiones or []),
+                          monto_max=empresa.monto_max, ia=ia)
+    except ErrorRegistro:
+        return ["Necesito un poco más de detalle: cuéntame en una frase qué vende o hace tu empresa."]
+    return [f"Listo ✅ Desde ahora busco licitaciones de: *{propuesto}*.\n\n"
+            "Las que tenía preparadas con tu perfil anterior las vuelvo a revisar. Si te llega algo que no es lo tuyo, "
+            "márcalo con 👎 y sigo afinando."]
 
 
 def _interpretar(session: Session, empresa: Empresa, texto: str, ia: AsistenteIA, *,
@@ -382,6 +422,8 @@ def _interpretar(session: Session, empresa: Empresa, texto: str, ia: AsistenteIA
     def como_comando(comando: str) -> list[str | Botones]:
         return responder(session, empresa, "texto", comando, analisis=analisis, url_publica=url_publica, momento=momento)
 
+    if intencion.intencion == "cambiar_perfil" and len(intencion.perfil.strip()) >= LARGO_MINIMO_PERFIL:
+        return [_proponer_perfil(empresa, intencion.perfil)]
     if intencion.intencion in COMANDO_DE_INTENCION:
         return como_comando(COMANDO_DE_INTENCION[intencion.intencion])
     if intencion.intencion == "ver_licitacion" and intencion.numero:

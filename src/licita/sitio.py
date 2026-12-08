@@ -316,8 +316,9 @@ def crear_router_publico(
 
     calendarios = Cache(segundos=6 * 3600)
 
-    def calendario_de(organismo: str) -> list:
-        """Calendario de lo que licita el organismo (6 horas en cache). Si falla, la página sale sin él."""
+    def calendario_de(organismo: str) -> list | None:
+        """Calendario de lo que licita el organismo (6 horas en cache). Si falla, la página sale sin él; None si
+        todavía se está calculando."""
         def calcular():
             try:
                 with Sesion() as s:
@@ -325,7 +326,7 @@ def crear_router_publico(
             except Exception:
                 log.exception("No se pudo calcular el calendario de %s", organismo)
                 return []
-        return calendarios.obtener(f"calendario:{organismo}", calcular)
+        return calendarios.obtener_sin_bloquear(f"calendario:{organismo}", calcular)
 
     def indicadores_de(organismo: str):
         """Cómo compra el organismo y sus precios frente al resto del Estado (6 horas en cache)."""
@@ -337,7 +338,7 @@ def crear_router_publico(
             except Exception:
                 log.exception("No se pudieron calcular los indicadores de %s", organismo)
                 return None
-        return calendarios.obtener(f"indicadores:{organismo}", calcular)
+        return calendarios.obtener_sin_bloquear(f"indicadores:{organismo}", calcular)
 
     guias = Cache(segundos=12 * 3600)
 
@@ -400,6 +401,8 @@ def crear_router_publico(
         with Sesion() as s:
             recientes = recientes_de_organismo(s, organismo, excluir={f.codigo for f in propias})
         calendario = calendario_de(organismo)
+        calculando = calendario is None  # aún no se sabe si tiene calendario: no se marca como no indexable
+        calendario = calendario or []
         indicadores = indicadores_de(organismo)
         region = next((r for r in REGIONES_PUBLICAS if any(r.contiene(f) for f in propias + recientes)), None)
         faq = faq_organismo(nombre, con_tarjeta, calendario, indicadores)
@@ -408,7 +411,7 @@ def crear_router_publico(
             "ind": indicadores, "guia": productos_guia(),
             "canonical": f"{url_publica}/licitaciones/organismo/{org_slug}",
             "migas": [("Licitaciones", "/licitaciones"), (nombre, f"/licitaciones/organismo/{org_slug}")],
-            "indexable": bool(propias) or len(recientes) >= 3 or bool(calendario), "dias_prueba": DIAS_PRUEBA, "faq": faq,
+            "indexable": bool(propias) or len(recientes) >= 3 or bool(calendario) or calculando, "dias_prueba": DIAS_PRUEBA, "faq": faq,
             "faq_ld": [{"@type": "Question", "name": p, "acceptedAnswer": {"@type": "Answer", "text": r}} for p, r in faq],
         })
 

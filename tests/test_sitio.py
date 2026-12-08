@@ -95,6 +95,55 @@ def test_pagina_y_cache():
     assert cache.obtener("a", calcular) == 2
 
 
+def test_calculos_lentos_no_bloquean_las_visitas():
+    import threading
+    import time as tiempo
+
+    reloj = [0.0]
+    cache = Cache(segundos=10, reloj=lambda: reloj[0])
+    soltar = threading.Event()
+    llamadas = []
+
+    def lento(valor):
+        def calcular():
+            llamadas.append(valor)
+            soltar.wait(5)
+            return valor
+        return calcular
+
+    inicio = tiempo.monotonic()
+    # Mientras se calcula "a", otra página no espera su turno: sale sin el dato.
+    assert cache.obtener_sin_bloquear("a", lento("A"), esperar=0.05, defecto="sin dato") == "sin dato"
+    assert cache.obtener_sin_bloquear("b", lento("B"), esperar=0.05, defecto="sin dato") == "sin dato"
+    assert cache.obtener_sin_bloquear("a", lento("A2"), esperar=0.05, defecto="sin dato") == "sin dato"
+    assert tiempo.monotonic() - inicio < 1
+    soltar.set()
+    for _ in range(100):
+        if cache.obtener_sin_bloquear("b", lento("B"), esperar=0.05) == "B":
+            break
+        tiempo.sleep(0.01)
+    assert cache.obtener_sin_bloquear("a", lento("X"), esperar=0.05) == "A"
+    assert llamadas == ["A", "B"]  # la misma clave no se calcula dos veces a la vez
+    # Vencido: se sigue mostrando el valor anterior mientras se recalcula.
+    reloj[0] = 11
+    soltar.clear()
+    assert cache.obtener_sin_bloquear("a", lento("A3"), esperar=0.05) == "A"
+    soltar.set()
+
+
+def test_cola_de_calculos_lentos_tiene_un_maximo():
+    import threading
+
+    cache = Cache(segundos=10)
+    soltar = threading.Event()
+    for i in range(Cache.MAXIMO_PENDIENTES):
+        cache.obtener_sin_bloquear(f"k{i}", lambda: soltar.wait(5), esperar=0)
+    llamado = []
+    assert cache.obtener_sin_bloquear("otra", lambda: llamado.append(1), esperar=0, defecto="lleno") == "lleno"
+    soltar.set()
+    assert llamado == []
+
+
 def test_ejemplo_resumen_usa_rubros_distintos():
     ahora_cl = hora_chile()
     fichas = [

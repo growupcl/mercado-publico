@@ -7,8 +7,11 @@ raíces de sus palabras ya calculadas: listar, filtrar y buscar no vuelve a toca
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as TiempoAgotado
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -418,6 +421,9 @@ class Cache:
     def __init__(self, segundos: float = 300, reloj: Callable[[], float] = time.monotonic):
         self.segundos, self.reloj, self._datos = segundos, reloj, {}
         self._candado = threading.RLock()  # un cálculo puede pedir otra clave (el sitemap usa las abiertas)
+        self._candado_cola = threading.Lock()
+        self._pendientes: dict[str, Future] = {}
+        self._trabajador: ThreadPoolExecutor | None = None
 
     def obtener(self, clave: str, calcular: Callable[[], Any]):
         valor, vence = self._datos.get(clave, (None, 0.0))
@@ -429,3 +435,53 @@ class Cache:
                 valor = calcular()
                 self._datos[clave] = (valor, self.reloj() + self.segundos)
             return valor
+
+    # Cálculos lentos y opcionales (las páginas salen igual sin ellos): se hacen de a uno en un hilo aparte, para que
+    # muchas visitas a páginas distintas (p. ej. buscadores justo después de un reinicio) no ocupen todos los hilos del
+    # servidor esperando su turno y el sitio completo deje de responder.
+    MAXIMO_PENDIENTES = 20
+
+    def obtener_sin_bloquear(self, clave: str, calcular: Callable[[], Any], *, esperar: float = 3.0,
+                             defecto: Any = None):
+        """Como `obtener`, pero el cálculo va en segundo plano: espera como mucho `esperar` segundos y, si no está
+        listo, devuelve `defecto` (o el valor vencido, si lo hay, mientras se recalcula). Con más de
+        MAXIMO_PENDIENTES cálculos en cola no encola más: devuelve `defecto` y se intentará en la próxima visita."""
+        valor, vence = self._datos.get(clave, (None, 0.0))
+        if self.reloj() < vence:
+            return valor
+        futuro = self._encolar(clave, calcular)
+        if clave in self._datos:
+            return valor
+        if futuro is None:
+            return defecto
+        try:
+            return futuro.result(timeout=esperar)
+        except TiempoAgotado:
+            return defecto
+        except Exception:
+            return defecto
+
+    def _encolar(self, clave: str, calcular: Callable[[], Any]) -> Future | None:
+        with self._candado_cola:
+            futuro = self._pendientes.get(clave)
+            if futuro is not None:
+                return futuro
+            if len(self._pendientes) >= self.MAXIMO_PENDIENTES:
+                return None
+            if self._trabajador is None:
+                self._trabajador = ThreadPoolExecutor(max_workers=1, thread_name_prefix="calculo-lento")
+
+            def tarea():
+                try:
+                    resultado = calcular()
+                    self._datos[clave] = (resultado, self.reloj() + self.segundos)
+                    return resultado
+                except Exception:
+                    logging.getLogger(__name__).exception("Falló un cálculo en segundo plano (%s)", clave)
+                    raise
+                finally:
+                    with self._candado_cola:
+                        self._pendientes.pop(clave, None)
+
+            futuro = self._pendientes[clave] = self._trabajador.submit(tarea)
+            return futuro

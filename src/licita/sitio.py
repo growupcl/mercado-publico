@@ -184,6 +184,8 @@ def crear_router_publico(
 ) -> APIRouter:
     router = APIRouter()
     cache = cache or Cache(segundos=300)
+    indice = Cache(segundos=300)  # código → ficha abierta; cálculo rápido con su propio candado
+    mapa = Cache(segundos=300)  # sitemap.xml
     indexnow = clave_indexnow(url_publica)
     plantillas.env.filters["miles"] = lambda n: f"{n:,}".replace(",", ".")
     plantillas.env.filters["a_organismo"] = a_organismo
@@ -303,14 +305,15 @@ def crear_router_publico(
 
     organismos_cache = Cache(segundos=3600)
 
-    def organismos() -> dict[str, str]:
-        """slug → nombre de los organismos con página: los que publicaron en el último año y los con abiertas hoy."""
+    def organismos(esperar: float = 0) -> dict[str, str] | None:
+        """slug → nombre de los organismos con página: los que publicaron en el último año y los con abiertas hoy.
+        None si todavía se está calculando (tras un reinicio): quien lo necesita sí o sí espera `esperar` segundos."""
         def calcular():
             with Sesion() as s:
                 conocidos = organismos_recientes(s)
             conocidos.update({slug_organismo(f.organismo): f.organismo for f in abiertas() if f.organismo})
             return conocidos
-        return organismos_cache.obtener_sin_bloquear("organismos", calcular, esperar=120, defecto={})
+        return organismos_cache.obtener_sin_bloquear("organismos", calcular, esperar=esperar, defecto=None)
 
     calendarios = Cache(segundos=6 * 3600)
 
@@ -339,9 +342,10 @@ def crear_router_publico(
         return calendarios.obtener_sin_bloquear(f"indicadores:{organismo}", calcular)
 
     guias = Cache(segundos=12 * 3600)
+    lista_guia = Cache(segundos=12 * 3600)  # aparte: que no quede en fila detrás de las guías de cada producto
 
-    def productos_guia() -> dict:
-        """código → producto de la guía de precios (12 horas en cache)."""
+    def productos_guia(esperar: float = 0) -> dict | None:
+        """código → producto de la guía de precios (12 horas en cache). None si todavía se está calculando."""
         def calcular():
             try:
                 with Sesion() as s:
@@ -349,11 +353,18 @@ def crear_router_publico(
             except Exception:
                 log.exception("No se pudo armar la lista de la guía de precios")
                 return {}
-        return guias.obtener_sin_bloquear("productos", calcular, esperar=60, defecto={})
+        return lista_guia.obtener_sin_bloquear("productos", calcular, esperar=esperar, defecto=None)
+
+    def recalculando() -> HTTPException:
+        """Respuesta mientras se arman datos que tardan tras un reinicio: los buscadores vuelven en un minuto."""
+        return HTTPException(status_code=503, headers={"Retry-After": "60"})
 
     @router.get("/precios", response_class=HTMLResponse)
     def guia_precios(request: Request):
-        productos = sorted(productos_guia().values(), key=lambda p: p.nombre.lower())
+        lista = productos_guia(esperar=10)
+        if lista is None:
+            raise recalculando()
+        productos = sorted(lista.values(), key=lambda p: p.nombre.lower())
         return html(request, "precios.html", {
             "productos": productos, "canonical": f"{url_publica}/precios",
             "migas": [("Guía de precios", "/precios")],
@@ -361,7 +372,10 @@ def crear_router_publico(
 
     @router.get("/precios/{param}", response_class=HTMLResponse)
     def guia_de_un_producto(request: Request, param: str):
-        producto = productos_guia().get(param.split("-")[0]) if len(param) <= 120 else None
+        lista = productos_guia(esperar=10)
+        if lista is None:
+            raise recalculando()
+        producto = lista.get(param.split("-")[0]) if len(param) <= 120 else None
         if producto is None:
             raise HTTPException(status_code=404)
         if param != producto.slug:
@@ -372,7 +386,7 @@ def crear_router_publico(
                 return guia_producto(s, producto.codigo)
         g = guias.obtener_sin_bloquear(f"guia:{producto.codigo}", calcular, esperar=10, defecto=CALCULANDO)
         if g is CALCULANDO:  # muchas guías pedidas a la vez: que vuelva en un rato en vez de ocupar el servidor
-            raise HTTPException(status_code=503, headers={"Retry-After": "60"})
+            raise recalculando()
         if g is None:
             raise HTTPException(status_code=404)
         abiertas_producto = [f for f in abiertas() if any(str(it.get("codigo_producto")) == g.codigo for it in f.items)]
@@ -393,7 +407,10 @@ def crear_router_publico(
 
     @router.get("/licitaciones/organismo/{org_slug}", response_class=HTMLResponse)
     def por_organismo(request: Request, org_slug: str):
-        organismo = organismos().get(org_slug) if len(org_slug) <= 90 else None
+        todos = organismos(esperar=10)
+        if todos is None:
+            raise recalculando()
+        organismo = todos.get(org_slug) if len(org_slug) <= 90 else None
         if organismo is None:
             raise HTTPException(status_code=404)
         nombre = nombre_organismo(organismo)
@@ -408,7 +425,7 @@ def crear_router_publico(
         faq = faq_organismo(nombre, con_tarjeta, calendario, indicadores)
         return html(request, "organismo.html", {
             "nombre": nombre, "abiertas": propias, "recientes": recientes, "region": region, "calendario": calendario,
-            "ind": indicadores, "guia": productos_guia(),
+            "ind": indicadores, "guia": productos_guia(esperar=1) or {},
             "canonical": f"{url_publica}/licitaciones/organismo/{org_slug}",
             "migas": [("Licitaciones", "/licitaciones"), (nombre, f"/licitaciones/organismo/{org_slug}")],
             "indexable": bool(propias) or len(recientes) >= 3 or bool(calendario) or calculando, "dias_prueba": DIAS_PRUEBA, "faq": faq,
@@ -420,7 +437,7 @@ def crear_router_publico(
         if len(codigo) > 40:
             raise HTTPException(status_code=404)
         fichas = abiertas()
-        f = cache.obtener("por_codigo", lambda: {x.codigo: x for x in fichas}).get(codigo)
+        f = indice.obtener("por_codigo", lambda: {x.codigo: x for x in fichas}).get(codigo)
         if f is None:  # cerrada o desconocida: no se guarda en el cache (los códigos los elige quien visita)
             with Sesion() as s:
                 f = cargar_ficha(s, codigo)
@@ -442,10 +459,10 @@ def crear_router_publico(
         return html(request, "licitacion.html", {
             "f": f, "abierta": abierta, "dias": f.dias_para_cierre(), "rubro": rubro, "region": region,
             "similares": similares[:6], "migas": migas, "canonical": f"{url_publica}/licitacion/{f.codigo}",
-            "precios": precios_de(f) if abierta else [], "indexable": f.indexable, "guia": productos_guia(),
+            "precios": precios_de(f) if abierta else [], "indexable": f.indexable, "guia": productos_guia(esperar=1) or {},
             "dias_prueba": DIAS_PRUEBA, "organismo": nombre_organismo(f.organismo),
             "organismo_url": (f"/licitaciones/organismo/{slug_organismo(f.organismo)}"
-                              if f.organismo and slug_organismo(f.organismo) in organismos() else ""),
+                              if f.organismo and slug_organismo(f.organismo) in (organismos(esperar=1) or {}) else ""),
         }, encabezados=CACHE_PUBLICO if f.indexable else {**CACHE_PUBLICO, **NO_INDEXAR})
 
     @router.get("/buscar", response_class=HTMLResponse)
@@ -484,7 +501,7 @@ def crear_router_publico(
             urls += [(f"{url_publica}/licitaciones/region/{r.slug}", hoy, "0.8") for r in REGIONES_PUBLICAS]
             urls += [(f"{url_publica}/licitaciones/rubro/{r.slug}", hoy, "0.8") for r in RUBROS]
             urls += [(f"{url_publica}/precios", hoy, "0.8")]
-            urls += [(f"{url_publica}/precios/{p.slug}", hoy, "0.6") for p in productos_guia().values()]
+            urls += [(f"{url_publica}/precios/{p.slug}", hoy, "0.6") for p in (productos_guia(esperar=600) or {}).values()]
             urls += [(f"{url_publica}/licitaciones/organismo/{s}", hoy, "0.6")
                      for s in sorted({slug_organismo(f.organismo) for f in fichas if f.organismo} - {""})]
             urls += [(f"{url_publica}/licitacion/{f.codigo}", _fecha_iso(f.actualizada_en), "0.5") for f in fichas]
@@ -499,7 +516,11 @@ def crear_router_publico(
                 lineas.append(f"<url><loc>{escape(loc)}</loc>{mod}<priority>{prioridad}</priority></url>")
             lineas.append("</urlset>")
             return "\n".join(lineas)
-        return Response(cache.obtener("sitemap", calcular), media_type="application/xml", headers=CACHE_PUBLICO)
+        # En segundo plano y con su propio candado: armarlo tarda y antes hacía esperar a las fichas.
+        xml = mapa.obtener_sin_bloquear("sitemap", calcular, esperar=20, defecto=None)
+        if xml is None:
+            raise recalculando()
+        return Response(xml, media_type="application/xml", headers=CACHE_PUBLICO)
 
     @router.get("/llms.txt", response_class=PlainTextResponse)
     def llms():

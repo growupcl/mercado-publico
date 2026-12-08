@@ -233,6 +233,22 @@ class Precio(Base):
     codigo_licitacion: Mapped[str] = mapped_column(String(40), default="", server_default="", index=True)
 
 
+class GuiaGuardada(Base):
+    """Una página de la guía pública de precios, ya calculada.
+
+    La llena la tarea diaria `licita guia-precios`: calcularla recorre millones de precios y tarda unos 20 minutos,
+    así que el sitio solo la lee. Solo se guardan los productos cuya guía se puede mostrar (sin precios dispares).
+    """
+
+    __tablename__ = "guias_precio"
+
+    codigo: Mapped[str] = mapped_column(String(20), primary_key=True)
+    nombre: Mapped[str] = mapped_column(Text)  # el de la lista (define la URL de la página)
+    compras: Mapped[int] = mapped_column(Integer)
+    datos: Mapped[dict[str, Any]] = mapped_column(JSON)  # la guía (GuiaPrecio) como diccionario
+    calculada_en: Mapped[datetime] = mapped_column(DateTime, default=ahora)
+
+
 class Suscripcion(Base):
     """Estado comercial de una empresa: prueba, activa o vencida, y hasta cuándo."""
 

@@ -535,6 +535,18 @@ def cmd_limpiar(args, config: Config, Sesion) -> int:
     return 0
 
 
+def cmd_guia_precios(args, config: Config, Sesion) -> int:
+    from .transparencia import guardar_guias
+
+    with Sesion() as s:
+        guardadas, revisadas = guardar_guias(s)
+    print(f"Guía de precios: {guardadas} productos publicados de {revisadas} con compras suficientes.")
+    if not guardadas:
+        print("No salió ningún producto: se mantiene la guía anterior.")
+        return 1
+    return 0
+
+
 def cmd_indexnow(args, config: Config, Sesion) -> int:
     from .publico import cargar_abiertas, recientes
     from .sitio import avisar_indexnow
@@ -668,6 +680,9 @@ def construir_parser() -> argparse.ArgumentParser:
     s.add_argument("--monto", type=int, default=1000, help="Monto en pesos (entre 500 y 5.000)")
     s.add_argument("--email", help="Correo de tu cuenta de Mercado Pago (por defecto, el de la empresa)")
     s.set_defaults(fn=cmd_mp_prueba)
+
+    s = sub.add_parser("guia-precios", help="Calcula la guía pública de precios (/precios) y la guarda para el sitio")
+    s.set_defaults(fn=cmd_guia_precios)
 
     s = sub.add_parser("indexnow", help="Avisa a Bing y otros buscadores (IndexNow) las licitaciones recién publicadas")
     s.add_argument("--horas", type=float, default=3, help="Publicadas en las últimas N horas")

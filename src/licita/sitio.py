@@ -23,7 +23,7 @@ from sqlalchemy.orm import sessionmaker
 
 from .db import ahora
 from .radar import calendario_organismo
-from .transparencia import guia_producto, indicadores_organismo, productos_con_guia
+from .transparencia import guias_guardadas, indicadores_organismo
 from .planes import DIAS_PRUEBA, PLANES, PRECIO_FUNDADOR_PRO, formato_pesos, monto
 from .publico import (
     POR_PAGINA, REGION_POR_SLUG, REGIONES_PUBLICAS, RUBRO_POR_SLUG, RUBROS, Cache, Ficha, adjudicadas_recientes, buscar, cargar_abiertas,
@@ -116,7 +116,6 @@ def ofertas_ld() -> list[dict]:
 
 # Precios en la ficha pública: pocos ítems y solo con código de producto (consulta por índice); se guardan 12 horas.
 ITEMS_CON_PRECIO = 3
-CALCULANDO = object()  # resultado aún no disponible de un cálculo en segundo plano
 HORAS_CACHE_PRECIOS = 12
 MINIMO_COMPRAS_PUBLICO = 5  # en una página pública, un rango con 3 o 4 compras se ve poco confiable
 
@@ -341,18 +340,18 @@ def crear_router_publico(
                 return None
         return calendarios.obtener_sin_bloquear(f"indicadores:{organismo}", calcular)
 
-    guias = Cache(segundos=12 * 3600)
-    lista_guia = Cache(segundos=12 * 3600)  # aparte: que no quede en fila detrás de las guías de cada producto
+    # La guía la calcula la tarea diaria `licita guia-precios` (tarda ~20 min); el sitio solo la lee de la base.
+    lista_guia = Cache(segundos=600)
 
     def productos_guia(esperar: float = 0) -> dict | None:
-        """código → producto de la guía de precios (12 horas en cache). None si todavía se está calculando."""
+        """código → producto de la guía de precios, con su página. None si nunca se calculó o se está leyendo."""
         def calcular():
             try:
                 with Sesion() as s:
-                    return {p.codigo: p for p in productos_con_guia(s)}
+                    return guias_guardadas(s) or None
             except Exception:
-                log.exception("No se pudo armar la lista de la guía de precios")
-                return {}
+                log.exception("No se pudo leer la guía de precios")
+                return None
         return lista_guia.obtener_sin_bloquear("productos", calcular, esperar=esperar, defecto=None)
 
     def recalculando() -> HTTPException:
@@ -381,14 +380,7 @@ def crear_router_publico(
         if param != producto.slug:
             return RedirectResponse(f"/precios/{producto.slug}", status_code=301)
 
-        def calcular():
-            with Sesion() as s:
-                return guia_producto(s, producto.codigo)
-        g = guias.obtener_sin_bloquear(f"guia:{producto.codigo}", calcular, esperar=10, defecto=CALCULANDO)
-        if g is CALCULANDO:  # muchas guías pedidas a la vez: que vuelva en un rato en vez de ocupar el servidor
-            raise recalculando()
-        if g is None:
-            raise HTTPException(status_code=404)
+        g = producto.guia
         abiertas_producto = [f for f in abiertas() if any(str(it.get("codigo_producto")) == g.codigo for it in f.items)]
         nombre = g.nombre.lower()
         faq = [(f"¿Cuánto cuesta {nombre} en Mercado Público?",
@@ -501,7 +493,7 @@ def crear_router_publico(
             urls += [(f"{url_publica}/licitaciones/region/{r.slug}", hoy, "0.8") for r in REGIONES_PUBLICAS]
             urls += [(f"{url_publica}/licitaciones/rubro/{r.slug}", hoy, "0.8") for r in RUBROS]
             urls += [(f"{url_publica}/precios", hoy, "0.8")]
-            urls += [(f"{url_publica}/precios/{p.slug}", hoy, "0.6") for p in (productos_guia(esperar=600) or {}).values()]
+            urls += [(f"{url_publica}/precios/{p.slug}", hoy, "0.6") for p in (productos_guia(esperar=10) or {}).values()]
             urls += [(f"{url_publica}/licitaciones/organismo/{s}", hoy, "0.6")
                      for s in sorted({slug_organismo(f.organismo) for f in fichas if f.organismo} - {""})]
             urls += [(f"{url_publica}/licitacion/{f.codigo}", _fecha_iso(f.actualizada_en), "0.5") for f in fichas]

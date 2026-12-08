@@ -121,11 +121,16 @@ def test_paginas_de_la_guia(Sesion):
     from fastapi.testclient import TestClient
 
     from licita.servidor import crear_app
+    from licita.transparencia import guardar_guias
     from licita.web import crear_router_web
 
     with Sesion() as s:
         _mercado_amplio(s)
+        # Muchas compras, pero precios tan dispares que la página no se muestra: no debe quedar enlazada.
+        for i in range(25):
+            _precio(s, f"D-{i}", 100 * 10 ** (i % 5), organismo=f"HOSPITAL {i}", codigo="14111525")
         s.commit()
+        assert guardar_guias(s) == (1, 2)
     cliente = TestClient(crear_app(Sesion, router_web=crear_router_web(Sesion, mp=None, ia=None, url_publica="https://calza.cl")))
     r = cliente.get("/precios")
     assert r.status_code == 200 and "¿Cuánto paga el Estado? Guía de precios" in r.text
@@ -137,9 +142,35 @@ def test_paginas_de_la_guia(Sesion):
     r = cliente.get("/precios/46181504-otro-nombre", follow_redirects=False)
     assert r.status_code == 301 and r.headers["location"] == enlace
     assert cliente.get("/precios/12345678-nada").status_code == 404
+    assert cliente.get("/precios/14111525-guantes-de-nitrilo").status_code == 404
+    assert "/precios/14111525" not in cliente.get("/precios").text
     sitemap = cliente.get("/sitemap.xml").text
     assert "https://calza.cl/precios<" in sitemap and f"https://calza.cl{enlace}<" in sitemap
+    assert "/precios/14111525" not in sitemap
     assert 'href="/precios"' in cliente.get("/").text  # enlazada desde el pie de página
+
+
+def test_guia_sin_calcular_pide_volver_mas_tarde(Sesion):
+    """Antes de la primera tarea `guia-precios` la guía no existe: los buscadores deben volver, no darla por borrada."""
+    from fastapi.testclient import TestClient
+
+    from licita.servidor import crear_app
+    from licita.transparencia import guardar_guias
+    from licita.web import crear_router_web
+
+    with Sesion() as s:
+        _mercado_amplio(s)
+        s.commit()
+    cliente = TestClient(crear_app(Sesion, router_web=crear_router_web(Sesion, mp=None, ia=None, url_publica="https://calza.cl")))
+    r = cliente.get("/precios")
+    assert r.status_code == 503 and r.headers["retry-after"] == "60"
+    assert cliente.get(f"/precios/{GUANTES}-guantes-de-nitrilo").status_code == 503
+    assert cliente.get("/sitemap.xml").status_code == 200  # el resto del sitemap no espera a la guía
+    with Sesion() as s:
+        assert guardar_guias(s) == (1, 1)
+        _precio(s, "nuevo", 5000, organismo="HOSPITAL NUEVO")
+        s.commit()
+        assert guardar_guias(s) == (1, 1)  # recalcular reemplaza la guía anterior, sin duplicar
 
 
 def test_no_compara_servicios_ni_diferencias_imposibles(Sesion):

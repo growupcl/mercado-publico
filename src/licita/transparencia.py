@@ -14,14 +14,14 @@ from __future__ import annotations
 
 import statistics
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from .calce import normalizar
-from .db import Licitacion, Precio, ahora
+from .db import GuiaGuardada, Licitacion, Precio, ahora
 from .precios import DISPERSION_MAXIMA, FUENTES_PAGADAS, MESES_HISTORIA, MAXIMO_FILAS, _cuartiles, _sin_atipicos, filas_precio
 
 MINIMO_MERCADO = 10  # compras del resto del Estado para tener una referencia
@@ -201,6 +201,7 @@ class ProductoGuia:
     codigo: str
     nombre: str
     compras: int
+    guia: GuiaPrecio | None = None  # la página ya calculada (solo en las leídas de la base)
 
     @property
     def slug(self) -> str:
@@ -272,3 +273,35 @@ def guia_producto(session: Session, codigo: str, momento: datetime | None = None
     compras = unidades[1] if len(filas) >= MAXIMO_FILAS * 0.9 else len(filas)
     return GuiaPrecio(codigo, nombre, unidad, compras, len(organismos), mediana, p25, p75, por_region, proveedores,
                       tendencia)
+
+
+def guardar_guias(session: Session, momento: datetime | None = None) -> tuple[int, int]:
+    """Calcula la guía de precios completa y la guarda para que el sitio solo la lea (tarea diaria; tarda ~20 min).
+
+    Solo quedan los productos cuya página se puede mostrar: así la lista de /precios y el sitemap no enlazan páginas
+    que no existen. Devuelve (guardadas, revisadas). Si no sale ninguna, deja la guía anterior.
+    """
+    momento = momento or ahora()
+    productos = productos_con_guia(session, momento)
+    filas = []
+    for p in productos:
+        g = guia_producto(session, p.codigo, momento)
+        if g is not None:
+            filas.append(GuiaGuardada(codigo=p.codigo, nombre=p.nombre, compras=p.compras, datos=asdict(g),
+                                      calculada_en=momento))
+    if filas:
+        session.execute(delete(GuiaGuardada))
+        session.add_all(filas)
+        session.commit()
+    return len(filas), len(productos)
+
+
+def guias_guardadas(session: Session) -> dict[str, ProductoGuia]:
+    """código → producto de la guía, con su página ya calculada; del más comprado al menos."""
+    resultado = {}
+    for fila in session.scalars(select(GuiaGuardada).order_by(GuiaGuardada.compras.desc())):
+        d = dict(fila.datos)
+        d["por_region"] = [tuple(x) for x in d.get("por_region", [])]
+        d["proveedores"] = [tuple(x) for x in d.get("proveedores", [])]
+        resultado[fila.codigo] = ProductoGuia(fila.codigo, fila.nombre, fila.compras, GuiaPrecio(**d))
+    return resultado

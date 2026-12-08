@@ -31,6 +31,7 @@ def _config(conexion=None, url: str | None = None) -> ConfigAlembic:
 # Columna que agregó cada migración, de la más nueva a la más antigua. Sirve para saber en qué versión está una base
 # creada sin Alembic (con create_all): se marca esa versión y se aplican solo las siguientes.
 MARCAS = (
+    ("0017", "guias_precio", "calculada_en"),
     ("0016", "empresas", "perfil_propuesto"),
     ("0015", "empresas", "aviso_sin_novedades_en"),
     ("0013", "precios", "codigo_licitacion"),

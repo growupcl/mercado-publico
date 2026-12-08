@@ -55,6 +55,7 @@ class IntencionMensaje(BaseModel):
                        "dar_de_baja", "conversacion"]
     numero: int | None
     respuesta: str
+    perfil: str
 
 
 SISTEMA_CLASIFICACION = """Eres un analista experto en compras públicas de Chile (Mercado Público / ChileCompra).
@@ -78,7 +79,9 @@ Para cada licitación entrega:
   No repitas organismo, región, monto ni fecha de cierre: ya se muestran aparte. Sin "Esta licitación" ni "La empresa".
   Ejemplos: "Piden detergente, guantes y bolsas: es tu rubro." · "Solo 2 de 10 ítems son de aseo." · "Es mantención de jardines, no venta de insumos."
 Considera rubro, productos o servicios pedidos, región y monto respecto del perfil. No inventes datos que no estén en la información recibida.
-Si recibes <preferencias_empresa>, son licitaciones que la empresa marcó como útiles o no. Úsalas para afinar: baja el puntaje de licitaciones del mismo tipo que las descartadas por "no es mi rubro", considera el motivo "monto o plazo" al evaluar el tamaño, y sube las parecidas a las útiles. Una sola licitación descartada no excluye todo un rubro."""
+Si recibes <preferencias_empresa>, son licitaciones que la empresa marcó como útiles o no. Úsalas para afinar: baja el puntaje de licitaciones del mismo tipo que las descartadas por "no es mi rubro", considera el motivo "monto o plazo" al evaluar el tamaño, y sube las parecidas a las útiles. Una sola licitación descartada no excluye todo un rubro.
+Si la empresa es especialista (hace un servicio o vende un producto específico), su especialidad tiene que ser lo principal que se compra. Si es solo una parte menor de una obra, servicio o compra más amplia (por ejemplo, cortes de hormigón dentro de la construcción completa de un edificio), el puntaje no supera 50 y la razón lo dice. Coincidir solo en un término general (construcción, obras, mantención, servicios, insumos, equipos) no basta para llegar a 60.
+Evalúa por el oficio que se contrataría, no por palabras compartidas: la misma palabra puede nombrar oficios distintos (perforación de pozos de agua o sondajes no es perforación diamantada de hormigón; sellado de cubiertas no es sellado de juntas de pavimento). Si el trabajo lo haría otro tipo de especialista, con otra maquinaria, el puntaje no supera 30."""
 
 
 SISTEMA_INTENCION = """Eres el asistente de WhatsApp de Calza, un servicio chileno que cada mañana le envía a una pyme las
@@ -90,7 +93,9 @@ Intenciones (elige una):
 - ver_licitacion: quiere el detalle de una licitación del resumen por su número ("la 2", "quiero ver la tercera").
   Pon ese número en `numero`.
 - cambiar_perfil: quiere cambiar o ampliar lo que vende, sus regiones o el monto, o dice que le llegan licitaciones
-  que no son de su rubro ("también vendo uniformes", "solo quiero la Región del Maule", "me llegan cosas que no hago").
+  que no son de su rubro o muy genéricas ("también vendo uniformes", "solo quiero la Región del Maule", "me llegan cosas
+  que no hago"). También cuando el mensaje es solo una descripción de lo que hace su empresa ("Perforaciones y cortes
+  de hormigón") y es más precisa o distinta de lo que vende según <contexto>.
 - cuenta: pregunta por su plan, el pago, la boleta, la tarjeta, cambiar de plan o cuánto le queda de prueba.
 - agenda: quiere ver las licitaciones a las que va a postular o sus plazos.
 - precios: quiere saber cuánto ha pagado el Estado por lo de la licitación que está viendo.
@@ -100,6 +105,11 @@ Intenciones (elige una):
   en general, reclamos o mensajes que no entiendes.
 
 `numero`: solo para ver_licitacion; en los demás casos, null.
+`perfil`: solo para cambiar_perfil cuando el mensaje dice qué vende o hace la empresa: la descripción completa y nueva
+del negocio, en una o dos frases, como la escribiría el cliente ("Perforaciones y cortes de hormigón para obras y
+edificios"). Si agrega algo ("también vendo X"), combínalo con lo que vende hoy según <contexto>; si corrige o precisa
+su rubro, reemplázalo. Usa solo lo que dijo el cliente, sin inventar productos. Si no dice qué vende (por ejemplo,
+solo quiere cambiar regiones o reclama), déjalo vacío. En las demás intenciones, texto vacío.
 `respuesta`: solo para conversacion; en los demás casos, texto vacío. Escribe en español de Chile, cercano y breve
 (máximo 3 frases, para leer en el celular), tuteando. Responde lo que preguntó con lo que sabes de Calza:
 - Envía un resumen cada mañana de día hábil por WhatsApp y por correo, con las licitaciones ordenadas por calce.

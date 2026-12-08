@@ -120,6 +120,8 @@ class Empresa(Base):
     origen: Mapped[str] = mapped_column(String(200), default="", server_default="")
     # Último "estos días no hubo licitaciones para ti": se envía como mucho una vez por semana.
     aviso_sin_novedades_en: Mapped[datetime | None] = mapped_column(DateTime)
+    # Descripción del negocio que el cliente escribió por WhatsApp, a la espera de que confirme usarla ("" = ninguna).
+    perfil_propuesto: Mapped[str] = mapped_column(Text, default="", server_default="")
     creada_en: Mapped[datetime] = mapped_column(DateTime, default=ahora)
 
 

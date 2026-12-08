@@ -408,10 +408,10 @@ def test_cliente_envia_botones_con_formato_de_meta():
 # --- Mensajes libres: la IA interpreta qué quiso decir el cliente ---
 
 class IAIntencion:
-    def __init__(self, intencion="conversacion", numero=None, respuesta="", falla=False):
+    def __init__(self, intencion="conversacion", numero=None, respuesta="", falla=False, perfil=""):
         from licita.ia import IntencionMensaje
 
-        self.resultado = IntencionMensaje(intencion=intencion, numero=numero, respuesta=respuesta)
+        self.resultado = IntencionMensaje(intencion=intencion, numero=numero, respuesta=respuesta, perfil=perfil)
         self.falla = falla
         self.mensajes = []
 
@@ -422,6 +422,11 @@ class IAIntencion:
         if self.falla:
             raise ErrorIA("caída")
         return self.resultado
+
+    def extraer_perfil(self, descripcion):
+        from licita.ia import PerfilExtraido
+
+        return PerfilExtraido(rubros=["construcción"], palabras_clave=["corte de hormigón", "perforación de hormigón"])
 
 
 def _empresa_con_resumen(s, cliente_mp):
@@ -516,3 +521,47 @@ def test_sin_novedades_hace_poco_o_sin_canal_gratis_no_avisa(escenario):
     [(para, asunto, texto, html, encabezados)] = correo.enviados
     assert asunto == "Sigo buscando licitaciones para Aseo Sur" and html is None
     assert f"https://calza.cl/correo/baja/{e.token_correo}" in texto and "List-Unsubscribe" in encabezados
+
+
+def test_el_cliente_ajusta_su_perfil_escribiendo_lo_que_hace(Sesion, cliente_mp):
+    from licita.conversacion import PERFIL_NO, PERFIL_SI, Botones, responder
+
+    s = Sesion()
+    e = _empresa_con_resumen(s, cliente_mp)
+    s.add(Calce(empresa_id=e.id, licitacion_codigo="2345-12-L126", puntaje=65, razon="Genérica."))  # aún no enviada
+    s.commit()
+    ia = IAIntencion("cambiar_perfil", perfil="Perforaciones y cortes de hormigón para obras")
+    [propuesta] = responder(s, e, "texto", "Perforaciones y cortes de hormigon", momento=MOMENTO, ia=ia)
+    assert isinstance(propuesta, Botones) and "*Perforaciones y cortes de hormigón para obras*" in propuesta.texto
+    assert [b[0] for b in propuesta.botones] == [PERFIL_SI, PERFIL_NO]
+    assert e.descripcion == "Insumos de aseo"  # todavía no cambia: falta que lo confirme
+
+    [listo] = responder(s, e, "boton", PERFIL_SI, momento=MOMENTO, ia=ia)
+    assert listo.startswith("Listo ✅") and e.descripcion == "Perforaciones y cortes de hormigón para obras"
+    assert "corte de hormigón" in e.palabras_clave and e.perfil_propuesto == ""
+    # Lo que estaba preparado con el perfil anterior se vuelve a evaluar; lo ya enviado se conserva.
+    assert [c.licitacion_codigo for c in s.query(Calce).filter_by(empresa_id=e.id)] == ["1234-56-LE26"]
+
+
+def test_el_cliente_puede_rechazar_el_perfil_propuesto(Sesion, cliente_mp):
+    from licita.conversacion import PERFIL_NO, PERFIL_SI, responder
+
+    s = Sesion()
+    e = _empresa_con_resumen(s, cliente_mp)
+    ia = IAIntencion("cambiar_perfil", perfil="Venta de uniformes y ropa corporativa")
+    responder(s, e, "texto", "también hago uniformes", momento=MOMENTO, ia=ia)
+    [texto] = responder(s, e, "boton", PERFIL_NO, momento=MOMENTO, ia=ia)
+    assert texto.startswith("Ok, no cambié nada") and e.descripcion == "Insumos de aseo"
+    [texto] = responder(s, e, "boton", PERFIL_SI, momento=MOMENTO, ia=ia)  # botón viejo: no hay nada pendiente
+    assert texto.startswith("No tengo un cambio pendiente") and e.descripcion == "Insumos de aseo"
+
+
+def test_audios_e_imagenes_reciben_una_respuesta_y_no_el_menu(Sesion, cliente_mp):
+    from licita.conversacion import responder
+
+    s = Sesion()
+    e = _empresa_con_resumen(s, cliente_mp)
+    [texto] = responder(s, e, "audio", "", momento=MOMENTO, ia=IAIntencion())
+    assert "no puedo escuchar audios" in texto and "qué vende o hace tu empresa" in texto
+    [texto] = responder(s, e, "image", "", momento=MOMENTO)
+    assert "PDF o Word" in texto

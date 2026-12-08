@@ -37,5 +37,8 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # Lunes 9:10: radar "Se viene" (plan Pro): organismos que podrían volver a licitar lo de cada empresa pronto.
 10 9 * * 1      /opt/calza/deploy/tareas.sh radar
 
+# 4:30: guía pública de precios (/precios), con los precios del día anterior (~20 min).
+30 4 * * *      /opt/calza/deploy/tareas.sh guia-precios
+
 # 2:45: respaldo de la base de datos.
 45 2 * * *      /opt/calza/deploy/respaldo.sh >> /opt/calza/logs/respaldos.log 2>&1

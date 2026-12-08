@@ -418,8 +418,9 @@ def ejemplo_resumen(fichas: list[Ficha], cantidad: int = 3) -> list[Ficha]:
 class Cache:
     """Cache en memoria de pocos minutos, segura entre hilos: un solo cálculo a la vez por clave."""
 
-    def __init__(self, segundos: float = 300, reloj: Callable[[], float] = time.monotonic):
+    def __init__(self, segundos: float = 300, reloj: Callable[[], float] = time.monotonic, trabajadores: int = 1):
         self.segundos, self.reloj, self._datos = segundos, reloj, {}
+        self.trabajadores = trabajadores  # hilos para obtener_sin_bloquear: cada uno usa a lo más una conexión a la base
         self._candado = threading.RLock()  # un cálculo puede pedir otra clave (el sitemap usa las abiertas)
         self._candado_cola = threading.Lock()
         self._pendientes: dict[str, Future] = {}
@@ -446,12 +447,12 @@ class Cache:
         """Como `obtener`, pero el cálculo va en segundo plano: espera como mucho `esperar` segundos y, si no está
         listo, devuelve `defecto` (o el valor vencido, si lo hay, mientras se recalcula). Con más de
         MAXIMO_PENDIENTES cálculos en cola no encola más: devuelve `defecto` y se intentará en la próxima visita."""
-        valor, vence = self._datos.get(clave, (None, 0.0))
-        if self.reloj() < vence:
-            return valor
+        entrada = self._datos.get(clave)
+        if entrada is not None and self.reloj() < entrada[1]:
+            return entrada[0]
         futuro = self._encolar(clave, calcular)
-        if clave in self._datos:
-            return valor
+        if entrada is not None:  # vencido: el valor anterior sirve mientras se recalcula
+            return entrada[0]
         if futuro is None:
             return defecto
         try:
@@ -466,10 +467,15 @@ class Cache:
             futuro = self._pendientes.get(clave)
             if futuro is not None:
                 return futuro
+            entrada = self._datos.get(clave)
+            if entrada is not None and self.reloj() < entrada[1]:  # terminó justo antes: no se recalcula
+                listo: Future = Future()
+                listo.set_result(entrada[0])
+                return listo
             if len(self._pendientes) >= self.MAXIMO_PENDIENTES:
                 return None
             if self._trabajador is None:
-                self._trabajador = ThreadPoolExecutor(max_workers=1, thread_name_prefix="calculo-lento")
+                self._trabajador = ThreadPoolExecutor(max_workers=self.trabajadores, thread_name_prefix="calculo-lento")
 
             def tarea():
                 try:

@@ -352,5 +352,7 @@ def crear_sesiones(database_url: str) -> sessionmaker:
         from .migrar import migrar
 
         migrar(database_url)  # aplica las migraciones pendientes antes de usar la base
-        engine = create_engine(database_url)
+        # Los cálculos lentos del sitio van en hilos aparte con su propio límite; si aun así se agotan las conexiones,
+        # la visita falla a los 10 s en vez de quedar 30 s esperando.
+        engine = create_engine(database_url, pool_size=10, max_overflow=10, pool_timeout=10)
     return sessionmaker(engine, expire_on_commit=False)

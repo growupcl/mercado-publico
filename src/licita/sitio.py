@@ -116,6 +116,7 @@ def ofertas_ld() -> list[dict]:
 
 # Precios en la ficha pública: pocos ítems y solo con código de producto (consulta por índice); se guardan 12 horas.
 ITEMS_CON_PRECIO = 3
+CALCULANDO = object()  # resultado aún no disponible de un cálculo en segundo plano
 HORAS_CACHE_PRECIOS = 12
 MINIMO_COMPRAS_PUBLICO = 5  # en una página pública, un rango con 3 o 4 compras se ve poco confiable
 
@@ -199,29 +200,26 @@ def crear_router_publico(
         ],
     }
 
-    precios_guardados: dict[str, tuple[float, list[dict]]] = {}
+    # Precios de referencia de cada ficha: consultan millones de precios. Van en segundo plano con 2 hilos, así muchas
+    # fichas pedidas a la vez (buscadores) no agotan las conexiones a la base; si no están en 2 s, la ficha sale sin ellos.
+    precios_cache = Cache(segundos=HORAS_CACHE_PRECIOS * 3600, trabajadores=2)
 
     def precios_de(f: Ficha) -> list[dict]:
-        # Sin candado: dos visitas simultáneas pueden calcular lo mismo, pero ninguna ficha espera a otra.
-        guardado = precios_guardados.get(f.codigo)
-        if guardado and time.monotonic() < guardado[0]:
-            return guardado[1]
-        try:
-            with Sesion() as s:
-                filas = precios_publicos(s, f)
-        except Exception:
-            log.exception("No se pudieron calcular los precios públicos de %s", f.codigo)
-            filas = []
-        if len(precios_guardados) > 20_000:  # las abiertas son unas miles; esto solo evita crecer sin límite
-            precios_guardados.clear()
-        precios_guardados[f.codigo] = (time.monotonic() + HORAS_CACHE_PRECIOS * 3600, filas)
-        return filas
+        def calcular():
+            try:
+                with Sesion() as s:
+                    return precios_publicos(s, f)
+            except Exception:
+                log.exception("No se pudieron calcular los precios públicos de %s", f.codigo)
+                return []
+        return precios_cache.obtener_sin_bloquear(f.codigo, calcular, esperar=2, defecto=[])
 
     def abiertas() -> list[Ficha]:
+        """Al vencer se sigue usando la lista anterior mientras se recarga, así ninguna visita espera la recarga."""
         def calcular():
             with Sesion() as s:
                 return cargar_abiertas(s)
-        return cache.obtener("abiertas", calcular)
+        return cache.obtener_sin_bloquear("abiertas", calcular, esperar=120, defecto=[])
 
     def fundador() -> bool:
         def calcular():
@@ -312,7 +310,7 @@ def crear_router_publico(
                 conocidos = organismos_recientes(s)
             conocidos.update({slug_organismo(f.organismo): f.organismo for f in abiertas() if f.organismo})
             return conocidos
-        return organismos_cache.obtener("organismos", calcular)
+        return organismos_cache.obtener_sin_bloquear("organismos", calcular, esperar=120, defecto={})
 
     calendarios = Cache(segundos=6 * 3600)
 
@@ -351,7 +349,7 @@ def crear_router_publico(
             except Exception:
                 log.exception("No se pudo armar la lista de la guía de precios")
                 return {}
-        return guias.obtener("productos", calcular)
+        return guias.obtener_sin_bloquear("productos", calcular, esperar=60, defecto={})
 
     @router.get("/precios", response_class=HTMLResponse)
     def guia_precios(request: Request):
@@ -372,7 +370,9 @@ def crear_router_publico(
         def calcular():
             with Sesion() as s:
                 return guia_producto(s, producto.codigo)
-        g = guias.obtener(f"guia:{producto.codigo}", calcular)
+        g = guias.obtener_sin_bloquear(f"guia:{producto.codigo}", calcular, esperar=10, defecto=CALCULANDO)
+        if g is CALCULANDO:  # muchas guías pedidas a la vez: que vuelva en un rato en vez de ocupar el servidor
+            raise HTTPException(status_code=503, headers={"Retry-After": "60"})
         if g is None:
             raise HTTPException(status_code=404)
         abiertas_producto = [f for f in abiertas() if any(str(it.get("codigo_producto")) == g.codigo for it in f.items)]

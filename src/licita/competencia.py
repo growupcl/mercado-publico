@@ -273,9 +273,10 @@ def _linea_rival(r: Rival) -> str:
         return texto + "."
     if abs(d) < 0.01:
         return texto + ", con precios casi iguales a los tuyos (decidieron otros criterios)."
+    promedio = " en promedio" if len(r.diferencias) > 1 else ""  # con un solo ítem comparado no hay promedio
     if d < 0:
-        return texto + f", ofertando en promedio {_porcentaje(d)} más barato que tú."
-    return texto + f", ofertando en promedio {_porcentaje(d)} más caro: ganó por otros criterios (plazo, experiencia, técnica…)."
+        return texto + f", ofertando{promedio} {_porcentaje(d)} más barato que tú."
+    return texto + f", ofertando{promedio} {_porcentaje(d)} más caro: ganó por otros criterios (plazo, experiencia, técnica…)."
 
 
 def texto_posicion(empresa: Empresa, pos: Posicion | None) -> str:

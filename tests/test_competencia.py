@@ -122,3 +122,13 @@ def test_comandos_por_whatsapp(Sesion):
     assert "ya tiene el RUT 76.123.456-0" in escribir("rut 11.111.111-1", 7)
     assert "No encontré ofertas de tu RUT" in escribir("Competencia", 8)
     assert "No encontré órdenes de compra a tu RUT" in escribir("mis clientes", 9)
+
+
+def test_con_un_solo_item_no_dice_en_promedio():
+    from licita.competencia import Rival, _linea_rival
+
+    uno = Rival(nombre="VialActivo", lineas=1, licitaciones={"1"}, diferencias=[0.02])
+    assert _linea_rival(uno) == ("*VialActivo*: te ganó 1 ítem en 1 licitación, ofertando 2% más caro: ganó por otros "
+                                 "criterios (plazo, experiencia, técnica…).")
+    dos = Rival(nombre="Rival", lineas=2, licitaciones={"1"}, diferencias=[-0.1, -0.1])
+    assert "ofertando en promedio 10% más barato que tú." in _linea_rival(dos)

@@ -10,6 +10,7 @@ Funciona en tres etapas para mantener bajo el costo de IA sin avisar cosas que n
 from __future__ import annotations
 
 import logging
+import math
 import re
 import unicodedata
 from datetime import datetime
@@ -101,6 +102,31 @@ def monto_compatible(empresa: Empresa, lic: Licitacion) -> bool:
     return True
 
 
+def _frases(empresa: Empresa) -> list[frozenset[str]]:
+    return [frozenset(r) for r in ({_raiz(t) for t in tokens(kw)} for kw in empresa.palabras_clave) if r]
+
+
+def _raices_licitacion(lic: Licitacion) -> set[str]:
+    return {_raiz(t) for t in tokens(_texto_licitacion(lic))}
+
+
+def _puntaje(frases: list[frozenset[str]], texto: set[str], pesos: dict[frozenset[str], float] | None = None) -> float:
+    if not frases:
+        return 0.0
+    peso = (lambda f: pesos.get(f, 1.0)) if pesos else (lambda f: 1.0)
+    completas = sum(peso(f) for f in frases if f <= texto)
+    parciales = sum(peso(f) * len(f & texto) / len(f) for f in frases if not f <= texto)
+    total = sum(peso(f) for f in frases)
+    return (completas + 0.25 * parciales) / total if total else 0.0
+
+
+def pesos_por_especificidad(frases: list[frozenset[str]], textos: list[set[str]]) -> dict[frozenset[str], float]:
+    """Una palabra clave que aparece en pocas licitaciones ("carfilzomib") pesa mucho más que una que aparece en
+    muchas ("medicamentos"): así lo específico que vende la empresa no queda tapado por términos generales."""
+    total = len(textos)
+    return {f: 0.1 + math.log((total + 1) / (sum(1 for t in textos if f <= t) + 1)) for f in set(frases)}
+
+
 def puntaje_prefiltro(empresa: Empresa, lic: Licitacion) -> float:
     """Puntaje de 0 a 1 según cuántas palabras clave de la empresa aparecen completas en la licitación.
 
@@ -110,13 +136,7 @@ def puntaje_prefiltro(empresa: Empresa, lic: Licitacion) -> float:
     """
     if not region_compatible(empresa, lic) or not monto_compatible(empresa, lic):
         return 0.0
-    frases = [r for r in ({_raiz(t) for t in tokens(kw)} for kw in empresa.palabras_clave) if r]
-    if not frases:
-        return 0.0
-    texto = {_raiz(t) for t in tokens(_texto_licitacion(lic))}
-    completas = sum(1 for f in frases if f <= texto)
-    parciales = sum(len(f & texto) / len(f) for f in frases if not f <= texto)
-    return (completas + 0.25 * parciales) / len(frases)
+    return _puntaje(_frases(empresa), _raices_licitacion(lic))
 
 
 def _evaluable(empresa: Empresa, lic: Licitacion) -> bool:
@@ -145,8 +165,20 @@ def candidatas(
     )
     if solo_compra_agil:
         consulta = consulta.where(Licitacion.tipo == TIPO_COMPRA_AGIL)
-    puntuadas = [(lic, puntaje_prefiltro(empresa, lic)) for lic in session.scalars(consulta) if _evaluable(empresa, lic)]
-    puntuadas = [(lic, p) for lic, p in puntuadas if p >= minimo]
+    abiertas = [lic for lic in session.scalars(consulta) if _evaluable(empresa, lic)]
+    frases = _frases(empresa)
+    textos = {lic.codigo: _raices_licitacion(lic) for lic in abiertas}
+    pesos = pesos_por_especificidad(frases, list(textos.values()))
+    puntuadas = []
+    for lic in abiertas:
+        if not region_compatible(empresa, lic) or not monto_compatible(empresa, lic):
+            continue
+        texto = textos[lic.codigo]
+        p = _puntaje(frases, texto, pesos)
+        # Basta una palabra clave completa: con muchas palabras clave, un producto específico pedido daría un
+        # puntaje bajo y quedaría fuera justo lo que la empresa vende.
+        if p >= minimo or any(f <= texto for f in frases):
+            puntuadas.append((lic, p))
     puntuadas.sort(key=lambda par: par[1], reverse=True)
     return puntuadas[:limite]
 

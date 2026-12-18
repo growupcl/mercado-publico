@@ -79,6 +79,35 @@ def test_prefiltro_descarta_licitaciones_cerradas(Sesion, cliente_mp):
     assert candidatas(s, e, momento=datetime(2026, 10, 21)) == []
 
 
+def test_un_producto_especifico_no_queda_tapado_por_palabras_generales(Sesion):
+    """Caso real: una distribuidora de 5 medicamentos oncológicos tenía 29 palabras clave, casi todas generales
+    ("medicamentos", "fármacos"). Una licitación con uno de sus productos sumaba 1 de 29 y quedaba fuera, mientras
+    entraban todas las compras de medicamentos."""
+    s = Sesion()
+    e = Empresa(nombre="Onco", descripcion="Cabazitaxel, carfilzomib, palonosetron", regiones=[],
+                palabras_clave=["carfilzomib", "cabazitaxel", "palonosetron"] + [f"generica{i}" for i in range(20)]
+                + ["medicamentos", "farmacos", "productos farmaceuticos", "suministro de medicinas"])
+    s.add(e)
+    for i in range(8):
+        s.add(Licitacion(codigo=f"GEN-{i}", nombre="Adquisición de medicamentos y fármacos",
+                         descripcion="Productos farmacéuticos y suministro de medicinas", estado_codigo=5, items=[]))
+    s.add(Licitacion(codigo="ONCO-1", nombre="Compra hospital", descripcion="Medicamentos varios", estado_codigo=5,
+                     items=[{"producto": f"Medicamento {i}"} for i in range(50)] + [{"producto": "Carfilzomib 60 mg"}]))
+    s.commit()
+    seleccion = candidatas(s, e, momento=MOMENTO)
+    assert seleccion[0][0].codigo == "ONCO-1"  # lo específico pesa más que lo general
+
+
+def test_la_ia_ve_primero_los_items_que_vende_la_empresa():
+    from licita.ia import _claves_empresa, _describir_licitacion
+
+    e = Empresa(nombre="Onco", descripcion="Carfilzomib y cabazitaxel", palabras_clave=["medicamentos oncológicos"])
+    lic = Licitacion(codigo="ONCO-1", nombre="Compra hospital", descripcion="", items=(
+        [{"producto": f"Paracetamol {i}"} for i in range(30)] + [{"producto": "CARFILZOMIB 60 MG FRASCO"}]))
+    texto = _describir_licitacion(lic, detalle=False, claves=_claves_empresa(e))
+    assert texto.index("CARFILZOMIB") < texto.index("Paracetamol") and '"items_total": 31' in texto
+
+
 def test_buscar_calces_guarda_resultado_y_no_repite(Sesion, cliente_mp):
     s = _cargar(Sesion, cliente_mp)
     e = _empresa_aseo(s)

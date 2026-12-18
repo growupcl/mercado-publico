@@ -9,6 +9,7 @@ Las fechas salen del detalle de la licitación que ya guardamos (`raw["Fechas"]`
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -17,7 +18,8 @@ from sqlalchemy.orm import Session
 
 from . import rut as rutlib
 from .correo import ClienteCorreo, ErrorCorreo
-from .db import Empresa, Licitacion, Postulacion, ahora, hora_chile
+from .calce import normalizar
+from .db import AnalisisBases, Empresa, Licitacion, Postulacion, ahora, hora_chile
 from .mercadopublico import MercadoPublicoClient, MercadoPublicoError, normalizar_licitacion, parsear_fecha
 from .notificaciones import registrar, ventana_abierta
 from .plantillas_whatsapp import RECORDATORIO_POSTULACION
@@ -33,6 +35,8 @@ ESTADOS_FINALES = (ESTADO_DESIERTA, ESTADO_ADJUDICADA, ESTADO_REVOCADA)
 DIAS_ESPERA_RESULTADO = 90
 CONSULTAS_POR_EJECUCION = 150
 MAXIMO_EN_AGENDA = 30
+# La boleta de garantía se pide al banco y puede tardar: se avisa con estos días de anticipación al cierre.
+DIAS_GARANTIA = 5
 
 
 @dataclass
@@ -56,6 +60,40 @@ def hitos(lic: Licitacion) -> list[Hito]:
     return sorted(lista, key=lambda h: h.cuando)
 
 
+def garantias_de(session: Session, lic: Licitacion) -> list[dict]:
+    """Garantías que pide la licitación según el análisis de bases más reciente (si alguien envió las bases)."""
+    resultado = session.scalar(select(AnalisisBases.resultado).where(AnalisisBases.licitacion_codigo == lic.codigo)
+                               .order_by(AnalisisBases.id.desc()).limit(1))
+    return [g for g in (resultado or {}).get("garantias") or [] if _exigida(g)]
+
+
+def _exigida(garantia: dict) -> bool:
+    tipo = (garantia.get("tipo") or "").strip()
+    texto = normalizar(" ".join([tipo, garantia.get("monto") or ""]))
+    return bool(tipo) and not re.search(r"\bno (se )?(exige|aplica|requiere|solicita|pide)|sin garantia", texto)
+
+
+def menciona_garantia(lic: Licitacion) -> bool:
+    """La IA vio en la publicación que piden garantía (sin el análisis de bases no sabemos el monto)."""
+    requisitos = (lic.clasificacion or {}).get("requisitos_destacados") or []
+    return any(re.search(r"garant|boleta", normalizar(r or "")) for r in requisitos)
+
+
+def texto_garantias(garantias: list[dict]) -> str:
+    return "\n".join(f"• {g.get('tipo', '').strip()}: " + " · ".join(
+        x.strip() for x in (g.get("monto") or "", g.get("vigencia") or "") if x and x.strip()) for g in garantias)
+
+
+def _aviso_garantia(lic: Licitacion, garantias: list[dict] | None) -> str | None:
+    if garantias:
+        return ("🔒 *Prepara la boleta de garantía* antes del cierre (el banco puede tardar varios días):\n"
+                + texto_garantias(garantias))
+    if menciona_garantia(lic):
+        return ("🔒 La publicación pide *garantía*. Revisa en las bases el monto y la vigencia, y pide la boleta con "
+                "tiempo. Si me envías el PDF de las bases, te digo cuánto es.")
+    return None
+
+
 def _cuando(fecha: datetime, ahora_cl: datetime) -> str:
     dias = (fecha.date() - ahora_cl.date()).days
     hora = fecha.strftime("%H:%M")
@@ -66,8 +104,9 @@ def _cuando(fecha: datetime, ahora_cl: datetime) -> str:
     return f"el {fecha.strftime('%d-%m')} a las {hora}"
 
 
-def avisos_pendientes(post: Postulacion, lic: Licitacion, ahora_cl: datetime) -> list[tuple[str, str]]:
-    """(clave, texto) de los plazos que toca avisar ahora y aún no se avisaron."""
+def avisos_pendientes(post: Postulacion, lic: Licitacion, ahora_cl: datetime,
+                      garantias: list[dict] | None = None) -> list[tuple[str, str]]:
+    """(clave, texto) de los plazos que toca avisar ahora y aún no se avisaron. `garantias`: del análisis de bases."""
     hechos, cierre = set(post.avisos or []), lic.fecha_cierre
     abierta = cierre is None or ahora_cl < cierre
     pendientes = []
@@ -86,6 +125,8 @@ def avisos_pendientes(post: Postulacion, lic: Licitacion, ahora_cl: datetime) ->
                                              "cerrar tu oferta: a veces cambian lo que piden."))
     if cierre and abierta:
         dias = (cierre.date() - ahora_cl.date()).days
+        if 1 <= dias <= DIAS_GARANTIA and (aviso := _aviso_garantia(lic, garantias)):
+            pendientes.append(("garantia", aviso))
         if dias == 0:
             pendientes.append(("cierre_hoy", f"🚨 *Hoy a las {cierre.strftime('%H:%M')} cierra.* Sube tu oferta en Mercado "
                                              "Público antes de esa hora: después no se aceptan."))
@@ -146,8 +187,13 @@ def marcar_postulacion(session: Session, empresa: Empresa, lic: Licitacion, mome
     for h in hitos(lic):
         if h.cuando > ahora_cl:
             lineas.append(f"• {h.nombre}: {h.cuando.strftime('%d-%m')} a las {h.cuando.strftime('%H:%M')}")
-    lineas += ["• Y cuando se adjudique, te cuento quién ganó y a qué precio.", "",
-               "Escribe *AGENDA* para ver tus postulaciones."]
+    lineas.append("• Y cuando se adjudique, te cuento quién ganó y a qué precio.")
+    if garantias := garantias_de(session, lic):
+        lineas += ["", f"🔒 Piden garantía. Te recuerdo pedir la boleta {DIAS_GARANTIA} días antes del cierre:",
+                   texto_garantias(garantias)]
+    elif menciona_garantia(lic):
+        lineas += ["", "🔒 La publicación pide garantía. Envíame el PDF de las bases y te digo el monto y la vigencia."]
+    lineas += ["", "Escribe *AGENDA* para ver tus postulaciones."]
     return "\n".join(lineas)
 
 
@@ -272,7 +318,7 @@ def ejecutar_agenda(
         if resultado:
             lineas, claves = [resultado], ["resultado"]
         else:
-            for clave, texto in avisos_pendientes(post, lic, ahora_cl):
+            for clave, texto in avisos_pendientes(post, lic, ahora_cl, garantias_de(session, lic)):
                 lineas.append(texto)
                 claves.append(clave)
         if lineas:

@@ -56,7 +56,7 @@ TEXTO_AYUDA = (
     "• Envíame el *PDF de las bases* de una licitación y te digo qué piden, plazos, garantías y cómo se evalúa.\n"
     "• Toca *📌 Voy a postular* en una licitación y te aviso de sus plazos hasta saber quién ganó. Escribe *AGENDA* para verlas.\n"
     "• Escribe *SE VIENE* para ver qué organismos suelen licitar lo tuyo y podrían publicar pronto (plan Pro).\n"
-    "• Escribe *COMPETENCIA* para ver cuántas licitaciones ganas y quién te gana, a qué precio (plan Pro).\n"
+    "• Escribe *COMPETENCIA* para ver cuántas licitaciones y Compras Ágiles ganas y quién te gana, a qué precio (plan Pro).\n"
     "• Escribe *CLIENTES* para ver a quién le vendes y quién debería volver a comprarte pronto (plan Pro).\n"
     "• Escribe *PERFIL* para cambiar qué vendes, tus regiones o tu monto máximo.\n"
     "• Escribe *CUENTA* para ver tu plan o pagar.\n"
@@ -326,8 +326,8 @@ def responder(
     if comando in ("competencia", "mi competencia", "posicion", "posición", "mi posicion", "mi posición",
                    "quien me gana", "quién me gana"):
         if empresa.plan not in PLANES_CON_PRECIOS:
-            return ["🥊 *Competencia* es parte del plan Pro: cuántas licitaciones ganas, quién te gana y a qué precio "
-                    "ofertó. Escribe *CUENTA* para cambiarte de plan."]
+            return ["🥊 *Competencia* es parte del plan Pro: cuántas licitaciones y Compras Ágiles ganas, quién te gana y a "
+                    "qué precio. Escribe *CUENTA* para cambiarte de plan."]
         return [texto_posicion(empresa, posicion(session, empresa, momento))]
 
     if comando in ("clientes", "mis clientes"):

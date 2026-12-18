@@ -252,6 +252,39 @@ def test_guarda_cotizaciones_admisibles_de_las_cerradas_que_interesan(Sesion):
         assert r.detalles == 0 and s.query(Precio).filter_by(fuente=FUENTE_COTIZACION).count() == 6
 
 
+def test_las_que_cotizo_un_cliente_se_guardan_como_ofertas_y_se_siguen(Sesion):
+    from licita.db import Oferta
+
+    class ConGanador(APIFalsa):
+        """En 6666-2-COT26 el comprador seleccionó a Distribuidora Sur (la más cara)."""
+
+        def __call__(self, request):
+            r = super().__call__(request)
+            if request.url.path.endswith("6666-2-COT26"):
+                datos = r.json()
+                for p in datos["payload"]["proveedores_cotizando"]:
+                    p["proveedor_seleccionado"] = int(p["razon_social"] == "DISTRIBUIDORA SUR")
+                return httpx.Response(200, json=datos)
+            return r
+
+    with Sesion() as s:
+        e = _empresa(s, plan="gratis", rut="761111111")  # Aseo Sur, que cotizó en 5555 y 6666
+        # La 6666 ya la habíamos visto cerrada: se vuelve a revisar aunque el nombre no le interese a nadie.
+        s.add(Oferta(codigo_licitacion="6666-2-COT26", proveedor_rut="761111111", estado_licitacion="Cerrada",
+                     fecha=MOMENTO))
+        s.commit()
+        api = ConGanador()
+        r = actualizar_precios_compra_agil(s, _cliente(api), interes=lambda t: False, momento=MOMENTO)
+        assert api.detalles == ["6666-2-COT26"] and r.de_clientes == 1
+        ganadora = s.query(Oferta).filter_by(codigo_licitacion="6666-2-COT26", seleccionada=True).all()
+        assert {o.proveedor_nombre for o in ganadora} == {"DISTRIBUIDORA SUR"}
+        assert s.query(Oferta).filter_by(codigo_licitacion="6666-2-COT26").count() == 4  # 2 proveedores × 2 productos
+        from licita.competencia import posicion
+        pos = posicion(s, e, momento=MOMENTO)
+        assert [(d.codigo, d.estado, d.ganador) for d in pos.agiles.disputas] == [("6666-2-COT26", "perdida", "DISTRIBUIDORA SUR")]
+        assert round(pos.agiles.rivales[0].diferencia, 3) == 0.108  # cotizó 8% y 13% más caro
+
+
 def test_informe_muestra_a_cuanto_cotiza_la_competencia(Sesion):
     with Sesion() as s:
         actualizar_precios_compra_agil(s, _cliente(APIFalsa()), interes=lambda t: True, momento=MOMENTO)

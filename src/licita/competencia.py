@@ -8,6 +8,10 @@ Un mes trae ~150 mil ofertas: solo se guardan las licitaciones en que ofertó al
 ofertas, para compararlo con su competencia. Cada licitación se reemplaza completa al volver a cargarla: ChileCompra
 sigue completando los archivos (una licitación "Cerrada" pasa a "Adjudicada"), así que conviene recargar los meses
 recientes.
+
+Compras Ágiles: no están en esos archivos. Sus cotizaciones (todas, con la seleccionada marcada) vienen en el detalle de
+la API de Compra Ágil, que ya se pide cada noche para los precios de referencia (ver compra_agil.py). Cuando cotizó algún
+cliente, se guardan también aquí, con el mismo formato, y su posición se muestra aparte de la de licitaciones.
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from . import rut as rutlib
-from .db import Empresa, Oferta, ahora
+from .db import Empresa, Licitacion, Oferta, ahora
 from .historico import abrir_archivo, descargar_mes, fecha, moneda_pesos, numero
 from .mercadopublico import MercadoPublicoError
 from .resumen import formato_pesos
@@ -142,6 +146,43 @@ def importar_archivo(session: Session, ruta: Path, ruts: set[str]) -> ResumenOfe
     return resumen
 
 
+def es_compra_agil(codigo: str) -> bool:
+    return "-COT" in (codigo or "").upper()
+
+
+def registrar_ofertas_compra_agil(session: Session, lic: Licitacion, raw: dict, ruts: set[str]) -> int:
+    """Guarda las cotizaciones del detalle de una Compra Ágil si cotizó alguno de esos RUT (reemplaza las anteriores:
+    al seleccionar proveedor, el detalle se vuelve a pedir y ahora trae quién ganó). No hace commit."""
+    proveedores = [p for p in raw.get("proveedores_cotizando") or [] if p.get("activo") is not False]  # retiradas fuera
+    if not any(rutlib.limpiar(p.get("rut_proveedor") or "") in ruts for p in proveedores):
+        return 0
+    lineas = {str(p.get("codigo_producto") or ""): i for i, p in enumerate(raw.get("productos_solicitados") or [], 1)}
+    oferentes = (raw.get("resumen") or {}).get("total_ofertas_recibidas") or len(proveedores)
+    nuevas = []
+    for prov in proveedores:
+        seleccionada = bool(prov.get("proveedor_seleccionado")) or bool(prov.get("id_oc"))
+        for i, prod in enumerate(prov.get("productos_cotizados") or [], 1):
+            codigo = str(prod.get("codigo_producto") or "")
+            precio = prod.get("precio_unitario")
+            precio = float(precio) if isinstance(precio, (int, float)) and precio > 0 else None
+            cantidad = numero(str(prod.get("cantidad"))) if prod.get("cantidad") is not None else None
+            nuevas.append(Oferta(
+                codigo_licitacion=lic.codigo[:40], nombre_licitacion=(lic.nombre or "")[:500],
+                estado_licitacion=(lic.estado or "")[:60], organismo=lic.organismo or "", region=(lic.region or "")[:120],
+                oferentes=oferentes, linea=lineas.get(codigo, i), codigo_producto=codigo[:20],
+                producto=(prod.get("nombre_producto") or "")[:500], unidad="", cantidad=cantidad,
+                proveedor_rut=rutlib.limpiar(prov.get("rut_proveedor") or "")[:20],
+                proveedor_nombre=prov.get("razon_social") or "", precio_unitario=precio,
+                aceptada=not (prov.get("justificacion_inadmisibilidad") or "").strip(),
+                seleccionada=seleccionada,
+                monto_adjudicado=(precio * (cantidad or 1)) if seleccionada and precio else None,
+                fecha=lic.fecha_cierre,
+            ))
+    session.execute(delete(Oferta).where(Oferta.codigo_licitacion == lic.codigo))
+    session.add_all(nuevas)
+    return len(nuevas)
+
+
 def importar_meses(session: Session, meses: list[tuple[int, int]], *, http: httpx.Client | None = None,
                    al_terminar_mes: Callable[[int, int, ResumenOfertas | None], object] | None = None) -> ResumenOfertas:
     total = ResumenOfertas()
@@ -178,6 +219,7 @@ class Disputa:
     monto_ganado: float = 0.0
     ganador: str = ""  # quién se la llevó, si la perdió
     oferentes: int | None = None
+    inadmisible: bool = False  # su oferta fue rechazada (declarada inadmisible)
 
 
 @dataclass
@@ -196,6 +238,7 @@ class Rival:
 class Posicion:
     disputas: list[Disputa]
     rivales: list[Rival]
+    agiles: "Posicion | None" = None  # la misma posición, pero en Compras Ágiles
 
     def de(self, estado: str) -> list[Disputa]:
         return [d for d in self.disputas if d.estado == estado]
@@ -211,21 +254,31 @@ class Posicion:
 
 def _estado(estado: str, gano: bool) -> str:
     e = estado.lower()
-    if e.startswith("adjudicada"):
+    # Compra Ágil: "Proveedor seleccionado" u "OC emitida" equivalen a adjudicada.
+    if e.startswith("adjudicada") or "seleccionado" in e or "oc emitida" in e:
         return "ganada" if gano else "perdida"
-    if "desierta" in e or "revocada" in e or "suspendida" in e:
+    if "desierta" in e or "revocada" in e or "suspendida" in e or "cancelada" in e:
         return "desierta"
     return "pendiente"
 
 
 def posicion(session: Session, empresa: Empresa, momento: datetime | None = None,
              dias: int = DIAS_POSICION) -> Posicion | None:
-    """None si la empresa no tiene RUT."""
+    """Posición en licitaciones, con la de Compras Ágiles en `agiles`. None si la empresa no tiene RUT."""
     mi_rut = rutlib.limpiar(empresa.rut or "")
     if not mi_rut:
         return None
     desde = (momento or ahora()) - timedelta(days=dias)
-    codigos = select(Oferta.codigo_licitacion).where(Oferta.proveedor_rut == mi_rut, Oferta.fecha >= desde).distinct()
+    pos = _posicion(session, mi_rut, desde, agiles=False)
+    pos.agiles = _posicion(session, mi_rut, desde, agiles=True)
+    return pos
+
+
+def _posicion(session: Session, mi_rut: str, desde: datetime, *, agiles: bool) -> Posicion:
+    de_compra_agil = Oferta.codigo_licitacion.like("%-COT%")
+    codigos = (select(Oferta.codigo_licitacion)
+               .where(Oferta.proveedor_rut == mi_rut, Oferta.fecha >= desde, de_compra_agil if agiles else ~de_compra_agil)
+               .distinct())
     por_licitacion: dict[str, list[Oferta]] = defaultdict(list)
     for o in session.scalars(select(Oferta).where(Oferta.codigo_licitacion.in_(codigos))):
         por_licitacion[o.codigo_licitacion].append(o)
@@ -236,7 +289,7 @@ def posicion(session: Session, empresa: Empresa, momento: datetime | None = None
         estado = _estado(o0.estado_licitacion, any(o.seleccionada for o in mias))
         ganadoras = [o for o in ofertas if o.seleccionada and o.proveedor_rut != mi_rut]
         disputa = Disputa(codigo=codigo, nombre=o0.nombre_licitacion, organismo=o0.organismo, fecha=o0.fecha,
-                          estado=estado, oferentes=o0.oferentes,
+                          estado=estado, oferentes=o0.oferentes, inadmisible=bool(mias) and not any(o.aceptada for o in mias),
                           monto_ganado=sum(o.monto_adjudicado or 0 for o in mias if o.seleccionada))
         if estado == "perdida" and ganadoras:
             montos = defaultdict(float)
@@ -264,46 +317,57 @@ def _porcentaje(x: float) -> str:
     return f"{round(abs(x) * 100)}%"
 
 
-def _linea_rival(r: Rival) -> str:
+def _linea_rival(r: Rival, *, agiles: bool = False) -> str:
     n = len(r.licitaciones)
-    texto = (f"*{r.nombre}*: te ganó {r.lineas} ítem{'s' if r.lineas != 1 else ''} en {n} "
-             f"licitaci{'ones' if n != 1 else 'ón'}")
+    donde = (f"Compra{'s' if n != 1 else ''} Ágil{'es' if n != 1 else ''}" if agiles
+             else f"licitaci{'ones' if n != 1 else 'ón'}")
+    texto = f"*{r.nombre}*: te ganó {r.lineas} ítem{'s' if r.lineas != 1 else ''} en {n} {donde}"
     d = r.diferencia
     if d is None:
         return texto + "."
     if abs(d) < 0.01:
         return texto + ", con precios casi iguales a los tuyos (decidieron otros criterios)."
     promedio = " en promedio" if len(r.diferencias) > 1 else ""  # con un solo ítem comparado no hay promedio
+    verbo = "cotizando" if agiles else "ofertando"
     if d < 0:
-        return texto + f", ofertando{promedio} {_porcentaje(d)} más barato que tú."
-    return texto + f", ofertando{promedio} {_porcentaje(d)} más caro: ganó por otros criterios (plazo, experiencia, técnica…)."
+        return texto + f", {verbo}{promedio} {_porcentaje(d)} más barato que tú."
+    if agiles:
+        return texto + f", {verbo}{promedio} {_porcentaje(d)} más caro: el comprador lo eligió por otra razón (plazo de entrega, calidad…)."
+    return texto + f", {verbo}{promedio} {_porcentaje(d)} más caro: ganó por otros criterios (plazo, experiencia, técnica…)."
 
 
-def texto_posicion(empresa: Empresa, pos: Posicion | None) -> str:
+FUENTE_LICITACIONES = ("Las licitaciones salen de los datos abiertos de ChileCompra (todas las ofertas, no solo la ganadora), "
+                       "que se publican con algunas semanas de atraso.")
+FUENTE_AGILES = ("Las Compras Ágiles salen de la API de ChileCompra: solo las de tus rubros que alcanzamos a revisar cada "
+                 "noche, así que puede faltar alguna.")
+
+
+def _bloque(pos: Posicion, *, agiles: bool) -> list[str]:
     from .publico import nombre_organismo
 
-    if pos is None:
-        return ("🥊 Para ver tu posición frente a la competencia necesito el *RUT de tu empresa*. Escríbeme *RUT* y el "
-                "número, por ejemplo: RUT 76.123.456-7")
-    if not pos.disputas:
-        return ("🥊 *Tu posición en licitaciones*\n\nNo encontré ofertas de tu RUT en licitaciones del último año. Cuando "
-                "ofertes en una, aquí verás si ganaste, quién te ganó y a qué precio.\n\n"
-                "Sale de los datos abiertos de ChileCompra, que se publican con algunas semanas de atraso.")
     ganadas = pos.de("ganada")
-    lineas = ["🥊 *Tu posición en licitaciones* (último año)", ""]
+    lineas = ["⚡ *Tu posición en Compras Ágiles* (último año)" if agiles
+              else "🥊 *Tu posición en licitaciones* (último año)", ""]
     if pos.resueltas:
         monto = sum(d.monto_ganado for d in ganadas)
-        lineas.append(f"Ofertaste en {pos.resueltas} licitaciones ya adjudicadas y ganaste {len(ganadas)} "
-                      f"({round(pos.efectividad * 100)}%)" + (f", por {formato_pesos(monto)}." if monto else "."))
+        cuantas = (f"Cotizaste en {pos.resueltas} Compra{'s' if pos.resueltas != 1 else ''} "
+                   f"Ágil{'es' if pos.resueltas != 1 else ''} ya resuelta{'s' if pos.resueltas != 1 else ''}"
+                   if agiles else f"Ofertaste en {pos.resueltas} licitaciones ya adjudicadas")
+        lineas.append(f"{cuantas} y ganaste {len(ganadas)} ({round(pos.efectividad * 100)}%)"
+                      + (f", por {formato_pesos(monto)}{' neto' if agiles else ''}." if monto else "."))
     n_desiertas = len(pos.de("desierta"))
     otras = [f"{len(pos.de('pendiente'))} esperando resultado" if pos.de("pendiente") else "",
-             (f"{n_desiertas} desierta{'s' if n_desiertas != 1 else ''} o revocada{'s' if n_desiertas != 1 else ''}"
-              if n_desiertas else "")]
+             (f"{n_desiertas} desierta{'s' if n_desiertas != 1 else ''} o "
+              f"{'cancelada' if agiles else 'revocada'}{'s' if n_desiertas != 1 else ''}" if n_desiertas else "")]
     if any(otras):
         lineas.append("Además: " + " y ".join(o for o in otras if o) + ".")
+    inadmisibles = sum(1 for d in pos.disputas if d.inadmisible and d.estado != "pendiente")
+    if inadmisibles:
+        lineas.append(f"⚠️ En {inadmisibles} tu {'cotización' if agiles else 'oferta'} quedó inadmisible (no cumplía algo "
+                      "de lo pedido): revisa bien las bases antes de cotizar.")
     if pos.rivales:
         lineas += ["", "*Quién te gana*"]
-        lineas += [f"{i}. {_linea_rival(r)}" for i, r in enumerate(pos.rivales[:MAXIMO_RIVALES], 1)]
+        lineas += [f"{i}. {_linea_rival(r, agiles=agiles)}" for i, r in enumerate(pos.rivales[:MAXIMO_RIVALES], 1)]
     recientes = [d for d in pos.disputas if d.estado in ("ganada", "perdida")][:MAXIMO_RECIENTES]
     if recientes:
         lineas += ["", "*Tus últimas*"]
@@ -314,6 +378,20 @@ def texto_posicion(empresa: Empresa, pos: Posicion | None) -> str:
                 lineas.append(f"✅ {nombre} ({organismo})" + (f": ganaste {formato_pesos(d.monto_ganado)}" if d.monto_ganado else ""))
             else:
                 lineas.append(f"❌ {nombre} ({organismo})" + (f": ganó {d.ganador}" if d.ganador else ""))
-    lineas += ["", "Sale de los datos abiertos de ChileCompra (todas las ofertas, no solo la ganadora), que se publican "
-                   "con algunas semanas de atraso."]
-    return "\n".join(lineas)
+    return lineas
+
+
+def texto_posicion(empresa: Empresa, pos: Posicion | None) -> str:
+    if pos is None:
+        return ("🥊 Para ver tu posición frente a la competencia necesito el *RUT de tu empresa*. Escríbeme *RUT* y el "
+                "número, por ejemplo: RUT 76.123.456-7")
+    agiles = pos.agiles if pos.agiles and pos.agiles.disputas else None
+    if not pos.disputas and not agiles:
+        return ("🥊 *Tu posición frente a la competencia*\n\nNo encontré ofertas de tu RUT en licitaciones ni cotizaciones "
+                "en Compras Ágiles del último año. Cuando participes, aquí verás si ganaste, quién te ganó y a qué precio.\n\n"
+                + FUENTE_LICITACIONES + " " + FUENTE_AGILES)
+    lineas = _bloque(pos, agiles=False) if pos.disputas else []
+    if agiles:
+        lineas += ([""] if lineas else []) + _bloque(agiles, agiles=True)
+    fuentes = ([FUENTE_LICITACIONES] if pos.disputas else []) + ([FUENTE_AGILES] if agiles else [])
+    return "\n".join(lineas + ["", " ".join(fuentes)])

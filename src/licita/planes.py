@@ -35,6 +35,8 @@ PLANES = {
         "Alertas urgentes por WhatsApp apenas se publica una Compra Ágil para ti",
         "Radar \"Se viene\": qué organismos licitan lo tuyo cada año, semanas antes de que publiquen",
         "Precios de referencia: cuánto ha pagado el Estado por lo mismo y si el presupuesto deja margen",
+        "Competencia: cuántas licitaciones ganas, quién te gana y a qué precio ofertó",
+        "Tus clientes: a quién le vendes y quién debería volver a comprarte pronto",
         "Análisis de bases en PDF o Word: hasta 50 al mes",
     )),
 }

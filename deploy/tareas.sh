@@ -22,8 +22,8 @@ fi
 salida=$(mktemp)
 trap 'rm -f "$salida"' EXIT
 estado=0
-if [ "$1" = "historico-oc" ]; then
-  # La carga del histórico corre en un contenedor aparte: si la app del sitio se reinicia, no la corta.
+if [ "$1" = "historico-oc" ] || [ "$1" = "ofertas" ]; then
+  # Las cargas de datos abiertos corren en un contenedor aparte: si la app del sitio se reinicia, no la corta.
   docker compose run --rm -T --no-deps app licita "$@" > "$salida" 2>&1 || estado=$?
 else
   docker compose exec -T app licita "$@" > "$salida" 2>&1 || estado=$?

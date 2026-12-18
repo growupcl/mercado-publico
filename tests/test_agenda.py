@@ -169,3 +169,51 @@ def test_sin_whatsapp_va_por_correo_y_plan_gratis_no_recibe(Sesion):
         s.query(Postulacion).one().avisos = []
         s.commit()
         assert ejecutar_agenda(s, wa=WAFalso(), correo=correo, momento=UTC).avisos == 0
+
+
+def _analisis(s, codigo, garantias):
+    from licita.db import AnalisisBases, Documento
+
+    doc = Documento(sha256=codigo.ljust(64, "0"), nombre_archivo="bases.pdf", ruta="/tmp/x", tamano=1, licitacion_codigo=codigo)
+    s.add(doc)
+    s.flush()
+    s.add(AnalisisBases(documento_id=doc.id, licitacion_codigo=codigo, modelo="m", resultado={"garantias": garantias}))
+    s.commit()
+
+
+def test_recuerda_la_boleta_de_garantia_con_dias_de_anticipacion(Sesion):
+    with Sesion() as s:
+        e, lic = _base(s)
+        _analisis(s, lic.codigo, [{"tipo": "Seriedad de la oferta", "monto": "$500.000", "vigencia": "60 días corridos"},
+                                  {"tipo": "Anticipo", "monto": "No se exige", "vigencia": ""}])
+        post = Postulacion(empresa_id=e.id, licitacion_codigo=lic.codigo, avisos=["preguntas", "respuestas"])
+        s.add(post)
+        s.commit()
+        from licita.agenda import garantias_de
+
+        garantias = garantias_de(s, lic)
+        assert [g["tipo"] for g in garantias] == ["Seriedad de la oferta"]  # la que no se exige no cuenta
+        # Cierra el 25: a 6 días todavía no; a 5 días, sí (una vez).
+        assert avisos_pendientes(post, lic, datetime(2026, 11, 19, 8, 40), garantias) == []
+        [(clave, texto)] = avisos_pendientes(post, lic, datetime(2026, 11, 20, 8, 40), garantias)
+        assert clave == "garantia" and "Prepara la boleta de garantía" in texto
+        assert "• Seriedad de la oferta: $500.000 · 60 días corridos" in texto
+        post.avisos = post.avisos + ["garantia"]
+        assert avisos_pendientes(post, lic, datetime(2026, 11, 21, 8, 40), garantias) == []
+
+
+def test_al_anotarse_cuenta_la_garantia_o_pide_las_bases(Sesion):
+    from licita.agenda import marcar_postulacion
+
+    with Sesion() as s:
+        e, lic = _base(s)
+        lic.clasificacion = {"requisitos_destacados": ["Boleta de garantía de seriedad"]}
+        s.commit()
+        texto = marcar_postulacion(s, e, lic, UTC)
+        assert "Envíame el PDF de las bases y te digo el monto" in texto
+        # Sin el análisis igual se recuerda, a 5 días del cierre.
+        [(clave, aviso)] = avisos_pendientes(Postulacion(avisos=["respuestas"]), lic, datetime(2026, 11, 20, 8, 40))
+        assert clave == "garantia" and "pide la boleta con tiempo" in aviso
+        _analisis(s, lic.codigo, [{"tipo": "Fiel cumplimiento", "monto": "5% del contrato", "vigencia": "contrato + 90 días"}])
+        texto = marcar_postulacion(s, e, lic, UTC)
+        assert "🔒 Piden garantía" in texto and "• Fiel cumplimiento: 5% del contrato · contrato + 90 días" in texto

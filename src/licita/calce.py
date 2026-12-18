@@ -110,6 +110,20 @@ def _raices_licitacion(lic: Licitacion) -> set[str]:
     return {_raiz(t) for t in tokens(_texto_licitacion(lic))}
 
 
+VARIANTE_LARGO_MINIMO = 7
+
+
+def con_variantes(raices: set[str], claves: set[str]) -> set[str]:
+    """Agrega las claves largas que aparecen dentro de una palabra de la licitación: el cliente escribió "ferasiro" y
+    la licitación pide "DEFERASIROX". Solo claves largas, para que "drog" no calce con cualquier cosa."""
+    unido = " ".join(raices)
+    return raices | {c for c in claves if len(c) >= VARIANTE_LARGO_MINIMO and c not in raices and c in unido}
+
+
+def _claves_largas(frases: list[frozenset[str]]) -> set[str]:
+    return {next(iter(f)) for f in frases if len(f) == 1}
+
+
 def _puntaje(frases: list[frozenset[str]], texto: set[str], pesos: dict[frozenset[str], float] | None = None) -> float:
     if not frases:
         return 0.0
@@ -131,14 +145,16 @@ def pesos_por_especificidad(frecuencia: dict[frozenset[str], int], total: int) -
     return {f: 0.1 + math.log((total + 1) / (n + 1)) for f, n in frecuencia.items()}
 
 
-# Una palabra clave es específica si aparece en muy pocas de las licitaciones abiertas (un producto, no un rubro).
-ESPECIFICA_MAXIMO = 0.01
+# Un producto propio de la empresa: lo nombró ella misma en su descripción y aparece en muy pocas licitaciones
+# abiertas. Con 3.900 abiertas, "quimioterapia" (15) o "registro sanitario" (23) ya son de rubro, no un producto.
+ESPECIFICA_MAXIMO = 0.005
 ESPECIFICA_MINIMO_ABSOLUTO = 2
 
 
-def especificas(frecuencia: dict[frozenset[str], int], total: int) -> set[frozenset[str]]:
+def especificas(frecuencia: dict[frozenset[str], int], total: int, descripcion: str = "") -> set[frozenset[str]]:
     tope = max(ESPECIFICA_MINIMO_ABSOLUTO, ESPECIFICA_MAXIMO * total)
-    return {f for f, n in frecuencia.items() if 0 < n <= tope}
+    nombradas = {_raiz(t) for t in tokens(descripcion or "")}
+    return {f for f, n in frecuencia.items() if 0 < n <= tope and f <= nombradas}
 
 
 def fuera_de_region(empresa: Empresa, lic: Licitacion) -> bool:
@@ -186,27 +202,29 @@ def candidatas(
         consulta = consulta.where(Licitacion.tipo == TIPO_COMPRA_AGIL)
     abiertas = [lic for lic in session.scalars(consulta) if _evaluable(empresa, lic)]
     frases = _frases(empresa)
-    textos = {lic.codigo: _raices_licitacion(lic) for lic in abiertas}
+    largas = _claves_largas(frases)
+    textos = {lic.codigo: con_variantes(_raices_licitacion(lic), largas) for lic in abiertas}
     frecuencia = frecuencias(frases, list(textos.values()))
     pesos = pesos_por_especificidad(frecuencia, len(abiertas))
-    propias = especificas(frecuencia, len(abiertas))
+    propias = especificas(frecuencia, len(abiertas), empresa.descripcion)
     puntuadas = []
     for lic in abiertas:
         texto = textos[lic.codigo]
         if not monto_compatible(empresa, lic):
             continue
+        pide_lo_suyo = any(f <= texto for f in propias)
         # Fuera de sus regiones solo entra si pide justo un producto suyo (carfilzomib, no "medicamentos"): quien
         # vende productos suele despachar a todo el país. Las Compras Ágiles son compras locales: no.
-        if not region_compatible(empresa, lic) and (
-                lic.tipo == TIPO_COMPRA_AGIL or not any(f <= texto for f in propias)):
+        if not region_compatible(empresa, lic) and (lic.tipo == TIPO_COMPRA_AGIL or not pide_lo_suyo):
             continue
         p = _puntaje(frases, texto, pesos)
         # Basta una palabra clave completa: con muchas palabras clave, un producto específico pedido daría un
         # puntaje bajo y quedaría fuera justo lo que la empresa vende.
         if p >= minimo or any(f <= texto for f in frases):
-            puntuadas.append((lic, p))
-    puntuadas.sort(key=lambda par: par[1], reverse=True)
-    return puntuadas[:limite]
+            puntuadas.append((lic, p, pide_lo_suyo))
+    # Primero lo que pide un producto suyo: si no, las compras generales del rubro lo dejan fuera del límite.
+    puntuadas.sort(key=lambda t: (t[2], t[1]), reverse=True)
+    return [(lic, p) for lic, p, _ in puntuadas[:limite]]
 
 
 MOTIVOS_PREFERENCIA = {"rubro": "no es mi rubro", "tamano": "monto o plazo", "otro": "otra razón", "": "sin motivo"}

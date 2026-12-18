@@ -122,6 +122,58 @@ def test_fuera_de_sus_regiones_solo_entra_lo_que_pide_justo_lo_que_vende(Sesion)
     assert [lic.codigo for lic, _ in candidatas(s, e, momento=MOMENTO)] == ["ONCO-RM"]
 
 
+def test_fuera_de_region_no_entra_por_un_termino_de_rubro_poco_frecuente(Sesion):
+    """Caso real: "quimioterapia" o "registro sanitario" aparecen en pocas licitaciones pero son de rubro. Fuera de sus
+    regiones solo cuenta un producto que la empresa nombró ella misma en su descripción."""
+    s = Sesion()
+    e = Empresa(nombre="Onco", descripcion="Palonosetron", regiones=["Biobío"],
+                palabras_clave=["palonosetron", "quimioterapia"])
+    s.add(e)
+    s.add(Licitacion(codigo="QUIMIO", nombre="Insumos de quimioterapia", descripcion="", estado_codigo=5,
+                     region="Región de Antofagasta", items=[]))
+    s.add(Licitacion(codigo="PALONO", nombre="Medicamentos orales", descripcion="", estado_codigo=5,
+                     region="Región Metropolitana de Santiago", items=[{"descripcion": "PALONOSETRON 0,25MG/5ML"}]))
+    s.commit()
+    assert [lic.codigo for lic, _ in candidatas(s, e, momento=MOMENTO)] == ["PALONO"]
+
+
+def test_reconoce_un_producto_escrito_a_medias(Sesion):
+    """Caso real: el cliente escribió "ferasiro" y la licitación pide "DEFERASIROX CM 500 MG"."""
+    s = Sesion()
+    e = Empresa(nombre="Onco", descripcion="Cabazitaxel, ferasiro", regiones=["Biobío"],
+                palabras_clave=["cabazitaxel", "ferasiro", "drogas"])
+    s.add(e)
+    s.add(Licitacion(codigo="DEFERA", nombre="Medicamentos", descripcion="", estado_codigo=5,
+                     region="Región de Antofagasta", items=[{"descripcion": "214-0190 DEFERASIROX CM 500 MG"}]))
+    s.add(Licitacion(codigo="HIDRO", nombre="Hidrogel", descripcion="Hidrogeles y androgenos", estado_codigo=5,
+                     region="Región del Biobío", items=[]))  # "drog" es corta: no calza dentro de otras palabras
+    s.commit()
+    assert [lic.codigo for lic, _ in candidatas(s, e, momento=MOMENTO)] == ["DEFERA"]
+
+    from licita.ia import _claves_empresa, _items_relevantes_primero
+
+    items = [{"producto": f"Paracetamol {i}"} for i in range(5)] + [{"producto": "DEFERASIROX 500 MG"}]
+    assert _items_relevantes_primero(items, _claves_empresa(e))[0]["producto"] == "DEFERASIROX 500 MG"
+
+
+def test_lo_que_pide_un_producto_suyo_va_primero(Sesion):
+    """Con 200 compras generales del rubro, las que piden un producto suyo no pueden quedar fuera del límite."""
+    s = Sesion()
+    e = Empresa(nombre="Onco", descripcion="Palonosetron", regiones=[],
+                palabras_clave=["palonosetron", "medicamentos oncologicos", "quimioterapia", "antineoplasicos",
+                                "farmacia clinica"])
+    s.add(e)
+    for i in range(3):  # suman 4 palabras clave de rubro: puntaje más alto que la que pide su producto
+        s.add(Licitacion(codigo=f"GEN-{i}", nombre="Medicamentos oncológicos, quimioterapia y antineoplásicos",
+                         descripcion="Farmacia clínica", estado_codigo=5, items=[]))
+    for i in range(20):
+        s.add(Licitacion(codigo=f"OTRA-{i}", nombre="Compra de sillas", descripcion="", estado_codigo=5, items=[]))
+    s.add(Licitacion(codigo="PALONO", nombre="Medicamentos orales", descripcion="", estado_codigo=5,
+                     items=[{"descripcion": "PALONOSETRON 0,25MG/5ML"}]))
+    s.commit()
+    assert [lic.codigo for lic, _ in candidatas(s, e, momento=MOMENTO, limite=1)] == ["PALONO"]
+
+
 def test_lo_de_otra_region_llega_marcado(Sesion):
     from licita.resumen import texto_detalle, texto_resumen
 

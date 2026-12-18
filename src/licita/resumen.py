@@ -8,6 +8,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .calce import fuera_de_region
 from .db import Calce, Empresa, Licitacion, ahora, hora_chile
 
 URL_FICHA = "https://www.mercadopublico.cl/fichaLicitacion.html?idLicitacion={codigo}"
@@ -48,6 +49,17 @@ def razon_corta(razon: str, largo: int = LARGO_RAZON_RESUMEN) -> str:
     if len(razon) <= largo:
         return razon
     return razon[:largo].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
+FUERA_DE_REGION = "📍 fuera de tus regiones"
+
+
+def lugar_de(empresa: Empresa, lic: Licitacion) -> str:
+    """Organismo · región, y si es de una región que no eligió (se avisa porque pide justo lo que vende), lo dice."""
+    partes = [p for p in (lic.organismo, lic.region) if p]
+    if fuera_de_region(empresa, lic):
+        partes.append(FUERA_DE_REGION)
+    return " · ".join(partes)
 
 
 def formato_cierre(lic: Licitacion) -> str:
@@ -108,7 +120,7 @@ def texto_resumen(empresa: Empresa, filas: list[Fila]) -> str:
     plural = "licitación" if len(filas) == 1 else "licitaciones"
     lineas = [f"Hola {empresa.nombre} 👋", f"Hoy encontramos {len(filas)} {plural} para ti:", ""]
     for i, (calce, lic) in enumerate(filas, 1):
-        lugar = " · ".join(p for p in (lic.organismo, lic.region) if p)
+        lugar = lugar_de(empresa, lic)
         lineas += [
             f"{i}. *{titulo(lic)}* ({calce.puntaje}% de calce)",
             f"   {lugar}",
@@ -139,7 +151,7 @@ def correo_resumen(
     lineas = [f"Hola {empresa.nombre}:", "", f"Hoy encontramos {cantidad} que calzan con tu negocio:", ""]
     bloques = []
     for i, (calce, lic) in enumerate(filas, 1):
-        lugar = " · ".join(p for p in (lic.organismo, lic.region) if p)
+        lugar = lugar_de(empresa, lic)
         ficha = f"{url_publica}/licitacion/{lic.codigo}"
         lineas += [
             f"{i}. {titulo(lic)} ({calce.puntaje}% de calce)",
@@ -198,7 +210,7 @@ def _descripcion_item(it: dict) -> str:
     return f": {texto}"
 
 
-def texto_detalle(calce: Calce, lic: Licitacion) -> str:
+def texto_detalle(calce: Calce, lic: Licitacion, empresa: Empresa | None = None) -> str:
     clasif = lic.clasificacion or {}
     lineas = [f"*{titulo(lic)}*", f"Código: {lic.codigo} · Calce: {calce.puntaje}%", ""]
     if clasif.get("resumen"):
@@ -208,12 +220,20 @@ def texto_detalle(calce: Calce, lic: Licitacion) -> str:
         f"💰 Monto estimado: {formato_pesos(lic.monto_estimado)}",
         f"⏰ Cierra: {formato_cierre(lic)}",
     ]
+    if empresa is not None and fuera_de_region(empresa, lic):
+        lineas.append("📍 Es de una región que no elegiste: te la aviso porque piden justo lo que vendes. "
+                      "Revisa si puedes despachar allá.")
     plazo = (lic.raw or {}).get("plazo_entrega_dias") if es_compra_agil(lic) else None
     if plazo:
         lineas.append(f"🚚 Plazo de entrega: {plazo} días")
     if lic.items:
         lineas += ["", "📦 Qué piden:"]
-        for it in lic.items[:5]:
+        items = lic.items
+        if empresa is not None:  # primero lo que vende: en una lista de 200 medicamentos, los suyos
+            from .ia import _claves_empresa, _items_relevantes_primero
+
+            items = _items_relevantes_primero(list(lic.items), _claves_empresa(empresa))
+        for it in items[:5]:
             cantidad = f"{it['cantidad']:g} × " if isinstance(it.get("cantidad"), (int, float)) else ""
             lineas.append(f"• {cantidad}{it.get('producto') or it.get('categoria')}{_descripcion_item(it)}")
         if len(lic.items) > 5:

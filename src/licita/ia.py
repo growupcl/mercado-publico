@@ -116,7 +116,9 @@ Para cada licitación entrega:
 Considera rubro, productos o servicios pedidos, región y monto respecto del perfil. No inventes datos que no estén en la información recibida.
 Si recibes <preferencias_empresa>, son licitaciones que la empresa marcó como útiles o no. Úsalas para afinar: baja el puntaje de licitaciones del mismo tipo que las descartadas por "no es mi rubro", considera el motivo "monto o plazo" al evaluar el tamaño, y sube las parecidas a las útiles. Una sola licitación descartada no excluye todo un rubro.
 En Mercado Público muchas compras de productos se adjudican por ítem: si algunos ítems son justo lo que vende la empresa, puede ofertar solo esos y el calce es bueno aunque la lista sea larga. Si ves "items_total", hay más ítems que los mostrados (primero van los que nombran lo que vende).
-Si la empresa es especialista (hace un servicio o vende un producto específico), su especialidad tiene que ser lo principal que se contrata cuando es una obra o un servicio que se adjudica completo. Si es solo una parte menor de una obra, servicio o compra más amplia (por ejemplo, cortes de hormigón dentro de la construcción completa de un edificio), el puntaje no supera 50 y la razón lo dice. Coincidir solo en un término general (construcción, obras, mantención, servicios, insumos, equipos) no basta para llegar a 60.
+Si la empresa es especialista (hace un servicio o vende un producto específico), su especialidad tiene que ser lo principal que se contrata cuando es una obra o un servicio que se adjudica completo.
+Si es solo una parte menor de una obra, servicio o compra más amplia (por ejemplo, cortes de hormigón dentro de la construcción completa de un edificio), el puntaje no supera 50 y la razón lo dice. Coincidir solo en un término general (construcción, obras, mantención, servicios, insumos, equipos) no basta para llegar a 60.
+Si una licitación trae "fuera_de_tus_regiones": true, es de una región que la empresa no eligió pero pide un producto que nombra su perfil: evalúala por lo que piden, sin bajar el puntaje por la región (se le avisa marcada para que decida si despacha allá).
 Evalúa por el oficio que se contrataría, no por palabras compartidas: la misma palabra puede nombrar oficios distintos (perforación de pozos de agua o sondajes no es perforación diamantada de hormigón; sellado de cubiertas no es sellado de juntas de pavimento). Si el trabajo lo haría otro tipo de especialista, con otra maquinaria, el puntaje no supera 30."""
 
 
@@ -147,6 +149,7 @@ Para cada licitación entrega:
   organismo, región, monto ni fecha de cierre. Sin "Esta licitación" ni "La empresa".
 
 Si la descripción de la empresa es corta o vaga, exige que lo pedido coincida claramente con algo que nombra.
+Si una licitación trae "fuera_de_tus_regiones": true, es de una región que la empresa no eligió pero pide un producto que nombra su perfil: evalúala por lo que piden, sin bajar el puntaje por la región (se le avisa marcada para que decida si despacha allá).
 Si recibes <preferencias_empresa>, son licitaciones que la empresa marcó como útiles o no: lo parecido a lo descartado
 por "no es mi rubro" no se avisa. No inventes datos que no estén en la información recibida."""
 
@@ -245,7 +248,8 @@ class AsistenteIA:
     ) -> list[EvaluacionCalce]:
         """`preferencias`: {"le_sirven": [nombre…], "no_le_sirven": [{"nombre", "motivo"}…]} según sus 👍/👎."""
         claves = _claves_empresa(empresa)
-        bloques = "\n\n".join(_describir_licitacion(lic, detalle=False, claves=claves) for lic in licitaciones)
+        bloques = "\n\n".join(_describir_licitacion(lic, detalle=False, claves=claves, empresa=empresa)
+                                for lic in licitaciones)
         contenido = _perfil_para_ia(empresa) + _preferencias_para_ia(preferencias)
         contenido += f"<licitaciones>\n{bloques}\n</licitaciones>"
         resultado = self._parse(SISTEMA_CALCE, contenido, EvaluacionesCalce, 4000)
@@ -256,7 +260,8 @@ class AsistenteIA:
     ) -> list[VerificacionCalce]:
         """Revisa con el detalle completo (todos los ítems) y un modelo más capaz las que el primer filtro aprobó."""
         claves = _claves_empresa(empresa)
-        bloques = "\n\n".join(_describir_licitacion(lic, detalle=True, claves=claves) for lic in licitaciones)
+        bloques = "\n\n".join(_describir_licitacion(lic, detalle=True, claves=claves, empresa=empresa)
+                                for lic in licitaciones)
         contenido = _perfil_para_ia(empresa) + _preferencias_para_ia(preferencias)
         contenido += f"<licitaciones>\n{bloques}\n</licitaciones>"
         # Piensa antes de responder (pensamiento adaptativo): es la última barrera antes de avisarle al cliente.
@@ -308,7 +313,8 @@ def _items_relevantes_primero(items: list[dict], claves: tuple[set[str], set[str
     return sorted(items, key=orden)
 
 
-def _describir_licitacion(lic: Licitacion, *, detalle: bool, claves: tuple[set[str], set[str]] | None = None) -> str:
+def _describir_licitacion(lic: Licitacion, *, detalle: bool, claves: tuple[set[str], set[str]] | None = None,
+                          empresa: Empresa | None = None) -> str:
     todos = _items_relevantes_primero(list(lic.items or []), claves)
     items = todos[:15] if detalle else todos[:5]
     datos = {
@@ -327,6 +333,11 @@ def _describir_licitacion(lic: Licitacion, *, detalle: bool, claves: tuple[set[s
     }
     if len(todos) > len(items):
         datos["items_total"] = len(todos)  # se muestran primero los que nombran lo que vende la empresa
+    if empresa is not None:
+        from .calce import fuera_de_region
+
+        if fuera_de_region(empresa, lic):
+            datos["fuera_de_tus_regiones"] = True
     if not detalle and lic.clasificacion:
         datos["resumen"] = lic.clasificacion.get("resumen")
         datos["rubros"] = lic.clasificacion.get("rubros")

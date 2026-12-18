@@ -98,6 +98,48 @@ def test_un_producto_especifico_no_queda_tapado_por_palabras_generales(Sesion):
     assert seleccion[0][0].codigo == "ONCO-1"  # lo específico pesa más que lo general
 
 
+def _oncologica(s, regiones=("Biobío",)):
+    e = Empresa(nombre="Onco", descripcion="Carfilzomib y cabazitaxel", regiones=list(regiones),
+                palabras_clave=["carfilzomib", "cabazitaxel", "medicamentos"])
+    s.add(e)
+    for i in range(6):  # "medicamentos" aparece en muchas: no es específica
+        s.add(Licitacion(codigo=f"GEN-{i}", nombre="Compra de medicamentos", descripcion="", estado_codigo=5,
+                         region="Región Metropolitana de Santiago", items=[]))
+    s.add(Licitacion(codigo="ONCO-RM", nombre="Compra hospital", descripcion="Medicamentos", estado_codigo=5,
+                     region="Región Metropolitana de Santiago", organismo="Hospital del Salvador",
+                     items=[{"producto": f"Paracetamol {i}"} for i in range(10)] + [{"producto": "CARFILZOMIB 60 MG"}]))
+    s.add(Licitacion(codigo="ONCO-COT", nombre="Carfilzomib urgente", descripcion="", estado_codigo=5, tipo="COT",
+                     region="Región Metropolitana de Santiago", items=[], raw={"detalle": {"x": 1}}))
+    s.commit()
+    return e
+
+
+def test_fuera_de_sus_regiones_solo_entra_lo_que_pide_justo_lo_que_vende(Sesion):
+    s = Sesion()
+    e = _oncologica(s)
+    e.plan = "pro"  # con Compras Ágiles, para ver que esas no entran fuera de región
+    s.commit()
+    assert [lic.codigo for lic, _ in candidatas(s, e, momento=MOMENTO)] == ["ONCO-RM"]
+
+
+def test_lo_de_otra_region_llega_marcado(Sesion):
+    from licita.resumen import texto_detalle, texto_resumen
+
+    s = Sesion()
+    e = _oncologica(s)
+    lic = s.get(Licitacion, "ONCO-RM")
+    calce = Calce(empresa_id=e.id, licitacion_codigo="ONCO-RM", puntaje=90, razon="Piden carfilzomib.")
+    assert "Hospital del Salvador · Región Metropolitana de Santiago · 📍 fuera de tus regiones" in texto_resumen(e, [(calce, lic)])
+    from licita.ia import _describir_licitacion
+
+    assert '"fuera_de_tus_regiones": true' in _describir_licitacion(lic, detalle=True, empresa=e)  # la IA no la castiga
+    detalle = texto_detalle(calce, lic, e)
+    assert "📍 Es de una región que no elegiste" in detalle
+    assert detalle.index("CARFILZOMIB") < detalle.index("Paracetamol")  # lo que vende, primero
+    e.regiones = []  # todas las regiones: sin marca
+    assert "📍" not in texto_resumen(e, [(calce, lic)]) and "📍" not in texto_detalle(calce, lic, e)
+
+
 def test_la_ia_ve_primero_los_items_que_vende_la_empresa():
     from licita.ia import _claves_empresa, _describir_licitacion
 

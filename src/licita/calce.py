@@ -120,11 +120,30 @@ def _puntaje(frases: list[frozenset[str]], texto: set[str], pesos: dict[frozense
     return (completas + 0.25 * parciales) / total if total else 0.0
 
 
-def pesos_por_especificidad(frases: list[frozenset[str]], textos: list[set[str]]) -> dict[frozenset[str], float]:
+def frecuencias(frases: list[frozenset[str]], textos: list[set[str]]) -> dict[frozenset[str], int]:
+    """En cuántas licitaciones aparece completa cada palabra clave."""
+    return {f: sum(1 for t in textos if f <= t) for f in set(frases)}
+
+
+def pesos_por_especificidad(frecuencia: dict[frozenset[str], int], total: int) -> dict[frozenset[str], float]:
     """Una palabra clave que aparece en pocas licitaciones ("carfilzomib") pesa mucho más que una que aparece en
     muchas ("medicamentos"): así lo específico que vende la empresa no queda tapado por términos generales."""
-    total = len(textos)
-    return {f: 0.1 + math.log((total + 1) / (sum(1 for t in textos if f <= t) + 1)) for f in set(frases)}
+    return {f: 0.1 + math.log((total + 1) / (n + 1)) for f, n in frecuencia.items()}
+
+
+# Una palabra clave es específica si aparece en muy pocas de las licitaciones abiertas (un producto, no un rubro).
+ESPECIFICA_MAXIMO = 0.01
+ESPECIFICA_MINIMO_ABSOLUTO = 2
+
+
+def especificas(frecuencia: dict[frozenset[str], int], total: int) -> set[frozenset[str]]:
+    tope = max(ESPECIFICA_MINIMO_ABSOLUTO, ESPECIFICA_MAXIMO * total)
+    return {f for f, n in frecuencia.items() if 0 < n <= tope}
+
+
+def fuera_de_region(empresa: Empresa, lic: Licitacion) -> bool:
+    """La licitación es de una región que la empresa no eligió (solo se avisa si pide justo lo que vende)."""
+    return not region_compatible(empresa, lic)
 
 
 def puntaje_prefiltro(empresa: Empresa, lic: Licitacion) -> float:
@@ -168,12 +187,19 @@ def candidatas(
     abiertas = [lic for lic in session.scalars(consulta) if _evaluable(empresa, lic)]
     frases = _frases(empresa)
     textos = {lic.codigo: _raices_licitacion(lic) for lic in abiertas}
-    pesos = pesos_por_especificidad(frases, list(textos.values()))
+    frecuencia = frecuencias(frases, list(textos.values()))
+    pesos = pesos_por_especificidad(frecuencia, len(abiertas))
+    propias = especificas(frecuencia, len(abiertas))
     puntuadas = []
     for lic in abiertas:
-        if not region_compatible(empresa, lic) or not monto_compatible(empresa, lic):
-            continue
         texto = textos[lic.codigo]
+        if not monto_compatible(empresa, lic):
+            continue
+        # Fuera de sus regiones solo entra si pide justo un producto suyo (carfilzomib, no "medicamentos"): quien
+        # vende productos suele despachar a todo el país. Las Compras Ágiles son compras locales: no.
+        if not region_compatible(empresa, lic) and (
+                lic.tipo == TIPO_COMPRA_AGIL or not any(f <= texto for f in propias)):
+            continue
         p = _puntaje(frases, texto, pesos)
         # Basta una palabra clave completa: con muchas palabras clave, un producto específico pedido daría un
         # puntaje bajo y quedaría fuera justo lo que la empresa vende.

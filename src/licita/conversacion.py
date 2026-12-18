@@ -208,7 +208,7 @@ def _detalle(session: Session, empresa: Empresa, calce: Calce, lic: Licitacion, 
         semaforo = texto_semaforo(session, lic, con_precios=empresa.plan in PLANES_CON_PRECIOS, momento=momento)
     except Exception:  # el semáforo suma, pero nunca debe impedir mostrar el detalle
         log.exception("No se pudo calcular el semáforo de %s", lic.codigo)
-    return (texto_detalle(calce, lic) + (f"\n\n{semaforo}" if semaforo else "")
+    return (texto_detalle(calce, lic, empresa) + (f"\n\n{semaforo}" if semaforo else "")
             + (invitacion_compra_agil(lic) if lic.tipo == "COT" else INVITACION_BASES))
 
 

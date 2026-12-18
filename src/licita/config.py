@@ -17,6 +17,7 @@ class Config:
     whatsapp_idioma: str = "es"
     url_registro: str = ""
     modelo_analisis: str = "claude-sonnet-5-5"
+    modelo_verificacion: str = "claude-sonnet-5-5"
     dir_documentos: str = "documentos"
     url_publica: str = "http://localhost:8000"
     whatsapp_publico: str = ""
@@ -48,6 +49,7 @@ class Config:
             whatsapp_idioma=os.environ.get("WHATSAPP_IDIOMA", "es"),
             url_registro=os.environ.get("LICITA_URL_REGISTRO", ""),
             modelo_analisis=os.environ.get("LICITA_MODELO_ANALISIS", "claude-sonnet-5-5"),
+            modelo_verificacion=os.environ.get("LICITA_MODELO_VERIFICACION", "claude-sonnet-5-5"),
             dir_documentos=os.environ.get("LICITA_DIR_DOCUMENTOS", "documentos"),
             url_publica=os.environ.get("LICITA_URL_PUBLICA", "http://localhost:8000").rstrip("/"),
             whatsapp_publico=os.environ.get("LICITA_WHATSAPP_PUBLICO", ""),

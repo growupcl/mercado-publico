@@ -3,7 +3,8 @@ from datetime import date, datetime
 from licita.db import Calce, Empresa, Licitacion
 from licita.ia import AsistenteIA, ClasificacionLicitacion, EvaluacionCalce, EvaluacionesCalce
 from licita.tareas import ejecutar_ciclo
-from test_calce_y_resumen import ClaudeFalso
+from licita.ia import VerificacionesCalce
+from test_calce_y_resumen import ClaudeFalso, confirmar
 
 
 def _ia():
@@ -14,7 +15,8 @@ def _ia():
         codigos = [c for c in ("1234-56-LE26", "2345-12-L126") if c in kw["messages"][0]["content"]]
         return EvaluacionesCalce(evaluaciones=[EvaluacionCalce(codigo=c, puntaje=80, razon="Calza.") for c in codigos])
 
-    return AsistenteIA(ClaudeFalso({ClasificacionLicitacion: clasif, EvaluacionesCalce: evaluar}))
+    return AsistenteIA(ClaudeFalso({ClasificacionLicitacion: clasif, EvaluacionesCalce: evaluar,
+                                    VerificacionesCalce: confirmar(puntaje=80, razon="Calza.")}))
 
 
 def test_ciclo_completo(Sesion, cliente_mp):

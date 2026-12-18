@@ -21,6 +21,10 @@ from .db import Empresa, Licitacion
 
 log = logging.getLogger(__name__)
 
+# Segunda revisión de los calces, antes de avisarle al cliente: un modelo más capaz que el del primer filtro.
+MODELO_VERIFICACION = "claude-sonnet-5-5"
+
+
 class ErrorIA(Exception):
     pass
 
@@ -46,6 +50,33 @@ class EvaluacionCalce(BaseModel):
 
 class EvaluacionesCalce(BaseModel):
     evaluaciones: list[EvaluacionCalce]
+
+
+class VerificacionCalce(BaseModel):
+    """Segunda revisión, con evidencia: qué compran y qué de lo que vende la empresa piden."""
+
+    codigo: str
+    que_compran: str
+    lo_que_vende_que_calza: str
+    mismo_oficio: bool
+    proporcion: Literal["todo", "mayoria", "parte_menor", "nada"]
+    puntaje: int
+    razon: str
+
+
+class VerificacionesCalce(BaseModel):
+    verificaciones: list[VerificacionCalce]
+
+
+def puntaje_verificado(v: VerificacionCalce) -> int:
+    """El puntaje de la verificación, con topes que no dependen del criterio del modelo: sin un producto o servicio
+    concreto de la empresa pedido, o si lo haría otro oficio, no se avisa; si es solo una parte menor, tampoco."""
+    puntaje = max(0, min(100, v.puntaje))
+    if not v.lo_que_vende_que_calza.strip() or not v.mismo_oficio or v.proporcion == "nada":
+        return min(puntaje, 30)
+    if v.proporcion == "parte_menor":
+        return min(puntaje, 50)
+    return puntaje
 
 
 class IntencionMensaje(BaseModel):
@@ -84,6 +115,33 @@ Si la empresa es especialista (hace un servicio o vende un producto específico)
 Evalúa por el oficio que se contrataría, no por palabras compartidas: la misma palabra puede nombrar oficios distintos (perforación de pozos de agua o sondajes no es perforación diamantada de hormigón; sellado de cubiertas no es sellado de juntas de pavimento). Si el trabajo lo haría otro tipo de especialista, con otra maquinaria, el puntaje no supera 30."""
 
 
+SISTEMA_VERIFICACION = """Eres un asesor de compras públicas de Chile. Un primer filtro marcó estas licitaciones como posibles para
+una empresa y tú decides, una por una, si de verdad vale la pena avisarle. El cliente prefiere no recibir nada antes que
+recibir licitaciones que no puede ofertar: cada aviso que no le sirve le hace perder tiempo y confianza en el servicio.
+Ante la duda, no se avisa.
+
+Para cada licitación entrega:
+- codigo: el código exacto recibido.
+- que_compran: lo principal que el organismo compra o contrata, en pocas palabras, según el nombre, la descripción y los ítems.
+- lo_que_vende_que_calza: el producto o servicio concreto de la descripción de la empresa que la licitación pide, con
+  las palabras de la empresa. Texto vacío si ninguno de sus productos o servicios aparece pedido. No cuentan los
+  términos generales (construcción, obras, servicios, insumos, equipos, mantención, productos) ni que la empresa
+  "podría" hacerlo: tiene que estar pedido.
+- mismo_oficio: true solo si lo pedido lo haría el mismo tipo de proveedor que la empresa, con su catálogo, maquinaria
+  o personal. La misma palabra puede nombrar oficios distintos: perforación de pozos de agua no es perforación
+  diamantada de hormigón; sellado de cubiertas no es sellado de juntas de pavimento.
+- proporcion: cuánto de lo que se compra puede ofertar la empresa: "todo", "mayoria", "parte_menor" (pocos ítems de
+  muchos, o una especialidad dentro de una obra o servicio más amplio) o "nada".
+- puntaje: entero de 0 a 100. 85-100 = es justo lo que vende; 70-84 = calza bien y vale la pena postular;
+  60-69 = calza, con algún reparo; menos de 60 = no se avisa.
+- razon: máximo 12 palabras en español, para leer en el celular: qué piden que calza (o por qué no). No repitas
+  organismo, región, monto ni fecha de cierre. Sin "Esta licitación" ni "La empresa".
+
+Si la descripción de la empresa es corta o vaga, exige que lo pedido coincida claramente con algo que nombra.
+Si recibes <preferencias_empresa>, son licitaciones que la empresa marcó como útiles o no: lo parecido a lo descartado
+por "no es mi rubro" no se avisa. No inventes datos que no estén en la información recibida."""
+
+
 SISTEMA_INTENCION = """Eres el asistente de WhatsApp de Calza, un servicio chileno que cada mañana le envía a una pyme las
 licitaciones y Compras Ágiles de Mercado Público que calzan con su negocio. El cliente escribió un mensaje libre;
 decide qué quiere hacer.
@@ -105,11 +163,13 @@ Intenciones (elige una):
   en general, reclamos o mensajes que no entiendes.
 
 `numero`: solo para ver_licitacion; en los demás casos, null.
-`perfil`: solo para cambiar_perfil cuando el mensaje dice qué vende o hace la empresa: la descripción completa y nueva
+`perfil`: solo para cambiar_perfil cuando el mensaje nombra productos o servicios concretos que vende o hace la empresa: la descripción completa y nueva
 del negocio, en una o dos frases, como la escribiría el cliente ("Perforaciones y cortes de hormigón para obras y
 edificios"). Si agrega algo ("también vendo X"), combínalo con lo que vende hoy según <contexto>; si corrige o precisa
 su rubro, reemplázalo. Usa solo lo que dijo el cliente, sin inventar productos. Si no dice qué vende (por ejemplo,
-solo quiere cambiar regiones o reclama), déjalo vacío. En las demás intenciones, texto vacío.
+solo quiere cambiar regiones o reclama), déjalo vacío. Una instrucción sobre cómo buscar ("busca solo los productos
+que especifiqué", "sé más preciso", "solo lo de mi rubro") no es una descripción del negocio: déjalo vacío.
+En las demás intenciones, texto vacío.
 `respuesta`: solo para conversacion; en los demás casos, texto vacío. Escribe en español de Chile, cercano y breve
 (máximo 3 frases, para leer en el celular), tuteando. Responde lo que preguntó con lo que sabes de Calza:
 - Envía un resumen cada mañana de día hábil por WhatsApp y por correo, con las licitaciones ordenadas por calce.
@@ -136,18 +196,22 @@ def sin_credenciales_como_error():
 
 
 class AsistenteIA:
-    def __init__(self, cliente: anthropic.Anthropic | None = None, *, modelo: str = "claude-haiku-4-5") -> None:
+    def __init__(self, cliente: anthropic.Anthropic | None = None, *, modelo: str = "claude-haiku-4-5",
+                 modelo_verificacion: str = MODELO_VERIFICACION) -> None:
         self._cliente = cliente or anthropic.Anthropic()
         self._modelo = modelo
+        self._modelo_verificacion = modelo_verificacion
 
-    def _parse(self, sistema: str, contenido: str, formato: type[BaseModel], max_tokens: int):
+    def _parse(self, sistema: str, contenido: str, formato: type[BaseModel], max_tokens: int, *,
+               modelo: str | None = None, **opciones):
         with sin_credenciales_como_error():
             respuesta = self._cliente.messages.parse(
-                model=self._modelo,
+                model=modelo or self._modelo,
                 max_tokens=max_tokens,
                 system=sistema,
                 messages=[{"role": "user", "content": contenido}],
                 output_format=formato,
+                **opciones,
             )
         if respuesta.stop_reason == "refusal":
             raise ErrorIA("El modelo rechazó la solicitud.")
@@ -171,20 +235,40 @@ class AsistenteIA:
         self, empresa: Empresa, licitaciones: Sequence[Licitacion], preferencias: dict[str, list] | None = None
     ) -> list[EvaluacionCalce]:
         """`preferencias`: {"le_sirven": [nombre…], "no_le_sirven": [{"nombre", "motivo"}…]} según sus 👍/👎."""
-        perfil = {
-            "nombre": empresa.nombre,
-            "descripcion": empresa.descripcion,
-            "regiones": empresa.regiones or "todas",
-            "monto_min": empresa.monto_min,
-            "monto_max": empresa.monto_max,
-        }
         bloques = "\n\n".join(_describir_licitacion(lic, detalle=False) for lic in licitaciones)
-        contenido = f"<perfil_empresa>\n{json.dumps(perfil, ensure_ascii=False)}\n</perfil_empresa>\n\n"
-        if preferencias and (preferencias.get("le_sirven") or preferencias.get("no_le_sirven")):
-            contenido += f"<preferencias_empresa>\n{json.dumps(preferencias, ensure_ascii=False)}\n</preferencias_empresa>\n\n"
+        contenido = _perfil_para_ia(empresa) + _preferencias_para_ia(preferencias)
         contenido += f"<licitaciones>\n{bloques}\n</licitaciones>"
         resultado = self._parse(SISTEMA_CALCE, contenido, EvaluacionesCalce, 4000)
         return resultado.evaluaciones
+
+    def verificar_calce(
+        self, empresa: Empresa, licitaciones: Sequence[Licitacion], preferencias: dict[str, list] | None = None
+    ) -> list[VerificacionCalce]:
+        """Revisa con el detalle completo (todos los ítems) y un modelo más capaz las que el primer filtro aprobó."""
+        bloques = "\n\n".join(_describir_licitacion(lic, detalle=True) for lic in licitaciones)
+        contenido = _perfil_para_ia(empresa) + _preferencias_para_ia(preferencias)
+        contenido += f"<licitaciones>\n{bloques}\n</licitaciones>"
+        # Piensa antes de responder (pensamiento adaptativo): es la última barrera antes de avisarle al cliente.
+        resultado = self._parse(SISTEMA_VERIFICACION, contenido, VerificacionesCalce, 16000,
+                                modelo=self._modelo_verificacion, output_config={"effort": "medium"})
+        return resultado.verificaciones
+
+
+def _perfil_para_ia(empresa: Empresa) -> str:
+    perfil = {
+        "nombre": empresa.nombre,
+        "descripcion": empresa.descripcion,
+        "regiones": empresa.regiones or "todas",
+        "monto_min": empresa.monto_min,
+        "monto_max": empresa.monto_max,
+    }
+    return f"<perfil_empresa>\n{json.dumps(perfil, ensure_ascii=False)}\n</perfil_empresa>\n\n"
+
+
+def _preferencias_para_ia(preferencias: dict[str, list] | None) -> str:
+    if not preferencias or not (preferencias.get("le_sirven") or preferencias.get("no_le_sirven")):
+        return ""
+    return f"<preferencias_empresa>\n{json.dumps(preferencias, ensure_ascii=False)}\n</preferencias_empresa>\n\n"
 
 
 def _describir_licitacion(lic: Licitacion, *, detalle: bool) -> str:

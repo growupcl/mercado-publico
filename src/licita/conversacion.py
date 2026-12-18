@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 import anthropic
 
 from .agenda import marcar_postulacion, quitar_de_agenda, texto_agenda
+from .calce import tokens
 from .radar import previsiones, texto_radar
 from .semaforo import texto_semaforo
 from .analisis import DocumentoInvalido, LimiteAlcanzado, ServicioAnalisis, detectar_codigo, textos_analisis
@@ -386,6 +387,21 @@ LARGO_MINIMO_PERFIL = 20  # el mismo mínimo que pide el formulario de la cuenta
 LARGO_MAXIMO_PERFIL = 600
 
 
+# Palabras de una instrucción sobre cómo buscar ("busca solo los productos especificados"), no de un negocio.
+PALABRAS_DE_INSTRUCCION = {
+    "busca", "buscar", "buscame", "buscas", "solo", "solamente", "unicamente", "producto", "productos", "especificados",
+    "especificadas", "especificado", "indicados", "indicado", "pedi", "pedido", "solicite", "solicitado", "licitaciones",
+    "licitacion", "rubro", "mis", "mio", "mios", "envia", "enviar", "envies", "manda", "mandar", "mandes", "quiero",
+    "necesito", "precisas", "preciso", "exactos", "exacto", "relevantes", "calcen", "calzan", "genericas", "genericos",
+    "favor", "mas", "menos", "cosas", "que", "hago", "vendo", "nada", "otra", "otras", "este", "esto", "eso",
+}
+
+
+def describe_un_negocio(perfil: str) -> bool:
+    """Si el perfil propuesto nombra algo que la empresa vende o hace, y no es solo una instrucción de búsqueda."""
+    return len(tokens(perfil) - PALABRAS_DE_INSTRUCCION) >= 2
+
+
 def _proponer_perfil(empresa: Empresa, perfil: str) -> Botones:
     """Lo que la IA entendió que vende la empresa: se guarda y se pide confirmación antes de cambiar la búsqueda."""
     empresa.perfil_propuesto = " ".join(perfil.split())[:LARGO_MAXIMO_PERFIL]
@@ -422,7 +438,8 @@ def _interpretar(session: Session, empresa: Empresa, texto: str, ia: AsistenteIA
     def como_comando(comando: str) -> list[str | Botones]:
         return responder(session, empresa, "texto", comando, analisis=analisis, url_publica=url_publica, momento=momento)
 
-    if intencion.intencion == "cambiar_perfil" and len(intencion.perfil.strip()) >= LARGO_MINIMO_PERFIL:
+    if (intencion.intencion == "cambiar_perfil" and len(intencion.perfil.strip()) >= LARGO_MINIMO_PERFIL
+            and describe_un_negocio(intencion.perfil)):
         return [_proponer_perfil(empresa, intencion.perfil)]
     if intencion.intencion in COMANDO_DE_INTENCION:
         return como_comando(COMANDO_DE_INTENCION[intencion.intencion])

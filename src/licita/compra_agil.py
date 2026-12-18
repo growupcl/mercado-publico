@@ -22,8 +22,9 @@ import httpx
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from .db import Calce, Licitacion, hora_chile
+from .db import Calce, Licitacion, Oferta, hora_chile
 from .mercadopublico import MercadoPublicoError, parsear_fecha, parsear_monto
+from .competencia import registrar_ofertas_compra_agil, ruts_de_clientes
 from .precios import registrar_cotizaciones_compra_agil
 
 log = logging.getLogger(__name__)
@@ -290,6 +291,7 @@ class ResumenPreciosCompraAgil:
     detalles: int = 0
     con_cotizaciones: int = 0
     cotizaciones: int = 0  # precios guardados
+    de_clientes: int = 0  # Compras Ágiles en que cotizó un cliente (guardadas como ofertas)
     pendientes: int = 0
     errores: int = 0
 
@@ -302,13 +304,21 @@ def actualizar_precios_compra_agil(
     momento: datetime | None = None,
     horas: int = 26,
     max_detalles: int = 100,
+    ruts: set[str] | None = None,
 ) -> ResumenPreciosCompraAgil:
     """Guarda las cotizaciones de las Compras Ágiles que cerraron en el último día y le interesan a algún cliente.
 
-    También actualiza el estado de las que ya teníamos (dejan de figurar como publicadas). Corre una vez al día.
+    Si cotizó un cliente (uno de `ruts`; por omisión, los de todas las empresas con RUT), las cotizaciones se guardan
+    también como ofertas para su posición competitiva, y la Compra Ágil se vuelve a revisar cuando cambia de estado
+    (al seleccionar proveedor el detalle dice quién ganó). También actualiza el estado de las que ya teníamos (dejan de
+    figurar como publicadas). Corre una vez al día.
     """
     resumen = ResumenPreciosCompraAgil()
     hasta = hora_chile(momento)
+    ruts = ruts_de_clientes(session) if ruts is None else ruts
+    # Las que cotizó un cliente: se siguen aunque el nombre no calce con sus palabras clave.
+    cotizadas = set(session.scalars(select(Oferta.codigo_licitacion).distinct().where(
+        Oferta.codigo_licitacion.like("%-COT%"), Oferta.fecha >= hasta - timedelta(days=120))))
     por_revisar: list[Licitacion] = []
     for raw in cliente.cambiadas(hasta - timedelta(hours=horas), hasta, ESTADOS_CERRADOS):
         resumen.cerradas += 1
@@ -316,15 +326,16 @@ def actualizar_precios_compra_agil(
         if not codigo:
             continue
         existente = session.get(Licitacion, codigo)
-        if existente is None and not interes(nombre):
+        if existente is None and not interes(nombre) and codigo not in cotizadas:
             continue  # no se guarda lo que no le sirve a nadie
         lic, _ = guardar(session, normalizar_compra_agil(raw))
-        if lic.raw.get("precios_estado") != lic.estado_codigo and interes(lic.nombre):
+        if lic.raw.get("precios_estado") != lic.estado_codigo and (interes(lic.nombre) or codigo in cotizadas):
             por_revisar.append(lic)
     session.commit()
 
-    # Primero las que ya seguíamos (se avisaron o se evaluaron), luego las más recientes.
-    por_revisar.sort(key=lambda lic: (not tiene_detalle(lic), -(lic.fecha_cierre or datetime.min).timestamp()))
+    # Primero las que cotizó un cliente, luego las que ya seguíamos (se avisaron o se evaluaron) y las más recientes.
+    por_revisar.sort(key=lambda lic: (lic.codigo not in cotizadas, not tiene_detalle(lic),
+                                      -(lic.fecha_cierre or datetime.min).timestamp()))
     resumen.pendientes = max(0, len(por_revisar) - max_detalles)
     for lic in por_revisar[:max_detalles]:
         try:
@@ -340,6 +351,8 @@ def actualizar_precios_compra_agil(
         lic, _ = guardar(session, normalizar_compra_agil(raw))
         resumen.detalles += 1
         n = registrar_cotizaciones_compra_agil(session, lic, raw.get("proveedores_cotizando") or [])
+        if registrar_ofertas_compra_agil(session, lic, raw, ruts):
+            resumen.de_clientes += 1
         if n:
             resumen.con_cotizaciones += 1
             resumen.cotizaciones += n

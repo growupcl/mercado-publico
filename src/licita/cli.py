@@ -448,11 +448,13 @@ def cmd_compra_agil_precios(args, config: Config, Sesion) -> int:
     from .planes import PLANES_CON_PRECIOS
 
     with Sesion() as s:
-        interes = interes_de_clientes(s, planes=PLANES_CON_PRECIOS)
+        # Rubros de los clientes Pro (precios) y de los que dieron su RUT (posición en Compras Ágiles).
+        interes = interes_de_clientes(s, planes=PLANES_CON_PRECIOS, con_rut=True)
         r = actualizar_precios_compra_agil(s, ClienteCompraAgil(config.ticket), interes=interes,
                                            horas=args.horas, max_detalles=args.max_detalles)
     print(f"Compras Ágiles cerradas revisadas: {r.cerradas} · detalles: {r.detalles} "
-          f"({r.pendientes} quedaron para otro día) · con cotizaciones: {r.con_cotizaciones} · precios guardados: {r.cotizaciones}")
+          f"({r.pendientes} quedaron para otro día) · con cotizaciones: {r.con_cotizaciones} · precios guardados: {r.cotizaciones}"
+          f" · cotizó un cliente: {r.de_clientes}")
     return 1 if r.errores else 0
 
 

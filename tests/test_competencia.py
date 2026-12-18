@@ -132,3 +132,108 @@ def test_con_un_solo_item_no_dice_en_promedio():
                                  "criterios (plazo, experiencia, técnica…).")
     dos = Rival(nombre="Rival", lineas=2, licitaciones={"1"}, diferencias=[-0.1, -0.1])
     assert "ofertando en promedio 10% más barato que tú." in _linea_rival(dos)
+    assert _linea_rival(uno, agiles=True) == ("*VialActivo*: te ganó 1 ítem en 1 Compra Ágil, cotizando 2% más caro: el "
+                                             "comprador lo eligió por otra razón (plazo de entrega, calidad…).")
+
+
+# --- Compras Ágiles ---
+
+def _cot(codigo, cotizaciones, *, estado="Proveedor seleccionado", nombre="Resmas de papel"):
+    """Una Compra Ágil y su detalle de la API: cotizaciones = [(rut, razón social, precio, seleccionada, inadmisible)]."""
+    from licita.db import Licitacion
+
+    lic = Licitacion(codigo=codigo, nombre=nombre, estado=estado, organismo="I MUNICIPALIDAD DE CHILLAN",
+                     region="Ñuble", fecha_cierre=datetime(2026, 11, 20, 15, 0), items=[], raw={})
+    raw = {
+        "resumen": {"total_ofertas_recibidas": len(cotizaciones)},
+        "productos_solicitados": [{"codigo_producto": 44121618, "cantidad": 10}],
+        "proveedores_cotizando": [
+            {"rut_proveedor": rut, "razon_social": razon, "proveedor_seleccionado": int(sel), "id_oc": None,
+             "justificacion_inadmisibilidad": "No cumple" if inadmisible else None, "activo": None,
+             "productos_cotizados": [{"codigo_producto": 44121618, "nombre_producto": "Resma", "cantidad": 10,
+                                      "precio_unitario": precio}]}
+            for rut, razon, precio, sel, inadmisible in cotizaciones
+        ],
+    }
+    return lic, raw
+
+
+def test_guarda_las_cotizaciones_de_compra_agil_solo_si_cotizo_un_cliente(Sesion):
+    from licita.competencia import registrar_ofertas_compra_agil
+
+    s = Sesion()
+    ruts = {"761234560"}
+    lic, raw = _cot("1-1-COT26", [(MIO, "Seguridad Sur", 5_000, False, False), ("77.777.777-7", "Rival SpA", 4_500, True, False)])
+    assert registrar_ofertas_compra_agil(s, lic, raw, ruts) == 2
+    ganadora = s.query(Oferta).filter_by(proveedor_rut="777777777").one()
+    assert ganadora.seleccionada and ganadora.monto_adjudicado == 45_000 and ganadora.linea == 1 and ganadora.oferentes == 2
+    # Al volver a pedir el detalle se reemplaza, no se duplica.
+    registrar_ofertas_compra_agil(s, lic, raw, ruts)
+    assert s.query(Oferta).count() == 2
+    # Si no cotizó ningún cliente, no se guarda.
+    otra, raw = _cot("2-2-COT26", [("77.777.777-7", "Rival SpA", 4_500, True, False)])
+    assert registrar_ofertas_compra_agil(s, otra, raw, ruts) == 0
+
+
+def test_posicion_en_compras_agiles_va_aparte(Sesion, tmp_path):
+    from licita.competencia import registrar_ofertas_compra_agil
+
+    s = Sesion()
+    e = Empresa(nombre="Seguridad Sur", descripcion="", rut="761234560", plan="pro")
+    s.add(e)
+    s.commit()
+    importar_archivo(s, _zip(tmp_path, FILAS), ruts_de_clientes(s))
+    ruts = ruts_de_clientes(s)
+    for lic, raw in [
+        _cot("1-1-COT26", [(MIO, "Seguridad Sur", 5_000, False, False), ("77.777.777-7", "Rival SpA", 4_500, True, False)]),
+        _cot("2-2-COT26", [(MIO, "Seguridad Sur", 3_000, True, False), ("77.777.777-7", "Rival SpA", 3_300, False, False)],
+             nombre="Tóner"),
+        _cot("3-3-COT26", [(MIO, "Seguridad Sur", 1_000, False, True), ("88.888.888-8", "Cajas Ltda", 1_200, True, False)],
+             nombre="Archivadores"),
+        _cot("4-4-COT26", [(MIO, "Seguridad Sur", 1_000, False, False)], estado="Cerrada", nombre="Lápices"),
+    ]:
+        registrar_ofertas_compra_agil(s, lic, raw, ruts)
+    s.commit()
+    pos = posicion(s, e, momento=datetime(2026, 12, 18))
+    # Las licitaciones no se mezclan con las Compras Ágiles.
+    assert {d.codigo for d in pos.disputas} == {"1-1-LE26", "2-2-LE26", "3-3-LE26", "4-4-LE26"}
+    estados = {d.codigo: d.estado for d in pos.agiles.disputas}
+    assert estados == {"1-1-COT26": "perdida", "2-2-COT26": "ganada", "3-3-COT26": "perdida", "4-4-COT26": "pendiente"}
+    texto = texto_posicion(e, pos)
+    assert texto.index("*Tu posición en licitaciones*") < texto.index("⚡ *Tu posición en Compras Ágiles*")
+    assert "Cotizaste en 3 Compras Ágiles ya resueltas y ganaste 1 (33%), por $30.000 neto." in texto
+    assert "⚠️ En 1 tu cotización quedó inadmisible" in texto
+    assert "*Rival SpA*: te ganó 1 ítem en 1 Compra Ágil, cotizando 10% más barato que tú." in texto
+    # Su cotización fue inadmisible: no perdió por precio, así que no se compara.
+    assert "*Cajas Ltda*: te ganó 1 ítem en 1 Compra Ágil.\n" in texto
+    assert "❌ Resmas de papel (I Municipalidad de Chillan): ganó Rival SpA" in texto
+    assert "datos abiertos de ChileCompra" in texto and "API de ChileCompra" in texto
+
+
+def test_solo_con_compras_agiles(Sesion):
+    from licita.competencia import registrar_ofertas_compra_agil
+
+    s = Sesion()
+    e = Empresa(nombre="Seguridad Sur", descripcion="", rut="761234560", plan="pro")
+    s.add(e)
+    s.commit()
+    lic, raw = _cot("1-1-COT26", [(MIO, "Seguridad Sur", 5_000, True, False)])
+    registrar_ofertas_compra_agil(s, lic, raw, ruts_de_clientes(s))
+    s.commit()
+    texto = texto_posicion(e, posicion(s, e, momento=datetime(2026, 12, 18)))
+    assert texto.startswith("⚡ *Tu posición en Compras Ágiles*")
+    assert "licitaciones" not in texto.split("\n")[0] and "datos abiertos" not in texto
+
+
+def test_interes_incluye_los_rubros_de_clientes_con_rut(Sesion):
+    from licita.calce import interes_de_clientes
+
+    s = Sesion()
+    s.add_all([Empresa(nombre="A", descripcion="", plan="gratis", rut="761234560", palabras_clave=["resmas"]),
+               Empresa(nombre="B", descripcion="", plan="gratis", palabras_clave=["tóner"]),
+               Empresa(nombre="C", descripcion="", plan="pro", palabras_clave=["cámaras"])])
+    s.commit()
+    pro = interes_de_clientes(s, planes=("pro",))
+    assert pro("Cámaras IP") and not pro("Resmas carta")
+    ampliado = interes_de_clientes(s, planes=("pro",), con_rut=True)
+    assert ampliado("Cámaras IP") and ampliado("Resmas carta") and not ampliado("Tóner HP")

@@ -17,7 +17,7 @@ from datetime import datetime
 from typing import Callable
 
 import anthropic
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from .db import Calce, Empresa, Licitacion, hora_chile
@@ -78,12 +78,17 @@ def region_compatible(empresa: Empresa, lic: Licitacion) -> bool:
     return any(_compacto(r) in region for r in empresa.regiones)
 
 
-def interes_de_clientes(session: Session, *, planes: tuple[str, ...] | None = None) -> Callable[[str], bool]:
-    """True si el texto comparte alguna palabra clave con un cliente activo (de esos planes, si se indican).
+def interes_de_clientes(session: Session, *, planes: tuple[str, ...] | None = None,
+                        con_rut: bool = False) -> Callable[[str], bool]:
+    """True si el texto comparte alguna palabra clave con un cliente activo (de esos planes, si se indican; con
+    `con_rut`, también las empresas de cualquier plan que dieron su RUT).
 
     Filtra las órdenes de compra que vale la pena guardar y las Compras Ágiles cuyo detalle vale la pena pedir.
     """
-    consulta = select(Empresa).where(Empresa.plan.in_(planes)) if planes else select(Empresa).where(Empresa.plan != "gratis")
+    condicion = Empresa.plan.in_(planes) if planes else Empresa.plan != "gratis"
+    if con_rut:
+        condicion = or_(condicion, Empresa.rut != "")
+    consulta = select(Empresa).where(condicion)
     claves = {
         _raiz(t)
         for e in session.scalars(consulta)

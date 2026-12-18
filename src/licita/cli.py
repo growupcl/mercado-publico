@@ -499,6 +499,60 @@ def cmd_historico_oc(args, config: Config, Sesion) -> int:
     return 0
 
 
+def cmd_ofertas(args, config: Config, Sesion) -> int:
+    from pathlib import Path
+
+    from .competencia import importar_archivo, importar_meses, ruts_de_clientes
+    from .db import hoy_en_chile
+    from .historico import meses_hacia_atras
+
+    def informar(etiqueta, r):
+        print(f"{etiqueta}: {r.ofertas:,} ofertas leídas · {r.licitaciones:,} licitaciones con clientes · "
+              f"{r.guardadas:,} ofertas guardadas".replace(",", "."))
+
+    with Sesion() as s:
+        if not ruts_de_clientes(s):
+            print("No hay empresas con RUT: no hay ofertas que guardar.")
+            return 0
+        if args.archivo:
+            for ruta in args.archivo:
+                informar(ruta, importar_archivo(s, Path(ruta), ruts_de_clientes(s)))
+            return 0
+
+        def al_terminar(anio, mes, r):
+            if r is None:
+                print(f"{anio}-{mes:02d}: ChileCompra aún no publica este mes")
+            else:
+                informar(f"{anio}-{mes:02d}", r)
+            sys.stdout.flush()
+
+        informar("Total", importar_meses(s, meses_hacia_atras(hoy_en_chile(), args.meses), al_terminar_mes=al_terminar))
+    return 0
+
+
+def cmd_clientes(args, config: Config, Sesion) -> int:
+    from .clientes import clientes, ejecutar_clientes, texto_clientes
+
+    with Sesion() as s:
+        if args.empresa:
+            empresa = _empresa(s, args.empresa)
+            print(texto_clientes(empresa, clientes(s, empresa)))
+            return 0
+        wa, correo = (_whatsapp(config) if config.whatsapp_token else None), _correo(config)
+        r = ejecutar_clientes(s, wa=wa, correo=correo)
+    print(f"Tus clientes: {r.clientes} clientes para contactar a {r.empresas} empresas · {r.sin_enviar} sin enviar")
+    return 0
+
+
+def cmd_posicion(args, config: Config, Sesion) -> int:
+    from .competencia import posicion, texto_posicion
+
+    with Sesion() as s:
+        empresa = _empresa(s, args.empresa)
+        print(texto_posicion(empresa, posicion(s, empresa)))
+    return 0
+
+
 def _hay_palabras_clave(s) -> bool:
     return any(e.palabras_clave for e in s.scalars(select(Empresa).where(Empresa.plan != "gratis")))
 
@@ -653,6 +707,20 @@ def construir_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("agenda", help="Avisa los plazos y resultados de las licitaciones marcadas \"Voy a postular\"")
     s.set_defaults(fn=cmd_agenda)
+
+    s = sub.add_parser("ofertas", help="Carga todas las ofertas de las licitaciones en que ofertaron los clientes "
+                                       "(datos abiertos de ChileCompra), para su posición competitiva")
+    s.add_argument("--meses", type=int, default=12, help="Cuántos meses hacia atrás (cada mes toma unos segundos)")
+    s.add_argument("--archivo", nargs="+", help="Importa .zip o .csv ya descargados en vez de descargarlos")
+    s.set_defaults(fn=cmd_ofertas)
+
+    s = sub.add_parser("clientes", help="Avisa a las empresas Pro qué clientes del Estado deberían volver a comprarles")
+    s.add_argument("--empresa", type=int, help="Solo muestra los clientes de esta empresa (no envía nada)")
+    s.set_defaults(fn=cmd_clientes)
+
+    s = sub.add_parser("posicion", help="Muestra la posición competitiva de una empresa (no envía nada)")
+    s.add_argument("--empresa", type=int, required=True)
+    s.set_defaults(fn=cmd_posicion)
 
     s = sub.add_parser("facturas", help="Lista los pagos por facturar en el portal del SII o registra el folio emitido")
     s.add_argument("--csv", action="store_true", help="Exporta las pendientes en CSV (separado por punto y coma)")

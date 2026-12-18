@@ -36,6 +36,10 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 40 8 * * *      /opt/calza/deploy/tareas.sh agenda
 # Lunes 9:10: radar "Se viene" (plan Pro): organismos que podrían volver a licitar lo de cada empresa pronto.
 10 9 * * 1      /opt/calza/deploy/tareas.sh radar
+# Lunes 9:25: "Tus clientes" (plan Pro): organismos que deberían volver a comprarle a cada empresa.
+25 9 * * 1      /opt/calza/deploy/tareas.sh clientes
+# Lunes 2:30: todas las ofertas de las licitaciones donde ofertaron los clientes, últimos 12 meses (~5 min).
+30 2 * * 1      /opt/calza/deploy/tareas.sh ofertas --meses 12
 
 # 4:30: guía pública de precios (/precios), con los precios del día anterior (~20 min).
 30 4 * * *      /opt/calza/deploy/tareas.sh guia-precios

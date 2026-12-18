@@ -83,7 +83,7 @@ class IntencionMensaje(BaseModel):
     """Qué quiso decir un cliente que escribió por WhatsApp con sus propias palabras."""
 
     intencion: Literal["ver_resumen", "ver_licitacion", "cambiar_perfil", "cuenta", "agenda", "precios", "se_viene",
-                       "dar_de_baja", "conversacion"]
+                       "competencia", "clientes", "dar_de_baja", "conversacion"]
     numero: int | None
     respuesta: str
     perfil: str
@@ -173,6 +173,8 @@ Intenciones (elige una):
 - agenda: quiere ver las licitaciones a las que va a postular o sus plazos.
 - precios: quiere saber cuánto ha pagado el Estado por lo de la licitación que está viendo.
 - se_viene: quiere saber qué licitaciones podrían publicarse pronto en su rubro.
+- competencia: quiere saber cuántas licitaciones ha ganado, quién le gana o a qué precio ofertó su competencia.
+- clientes: quiere saber a qué organismos le vende, cuánto le compran o cuándo le volverían a comprar.
 - dar_de_baja: quiere dejar de recibir mensajes o cancelar el servicio.
 - conversacion: cualquier otra cosa: saludos, agradecimientos, preguntas sobre cómo funciona Calza o sobre licitaciones
   en general, reclamos o mensajes que no entiendes.

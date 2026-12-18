@@ -16,7 +16,10 @@ from sqlalchemy.orm import Session
 
 import anthropic
 
+from . import rut as rutlib
 from .agenda import marcar_postulacion, quitar_de_agenda, texto_agenda
+from .clientes import clientes, texto_clientes
+from .competencia import posicion, texto_posicion
 from .calce import tokens
 from .radar import previsiones, texto_radar
 from .semaforo import texto_semaforo
@@ -41,7 +44,8 @@ AGRADECIMIENTOS = {"gracias", "muchas gracias", "ok", "oki", "okay", "listo", "p
 LARGO_MAXIMO_INTERPRETAR = 1000
 # Lo que el cliente quiso decir → el comando que ya sabemos responder.
 COMANDO_DE_INTENCION = {"ver_resumen": "todas", "cambiar_perfil": "perfil", "cuenta": "cuenta", "agenda": "agenda",
-                        "precios": "precios", "se_viene": "se viene"}
+                        "precios": "precios", "se_viene": "se viene",
+                        "competencia": "competencia", "clientes": "clientes"}
 
 TEXTO_AYUDA = (
     "Soy el asistente de Calza 🤖\n\n"
@@ -52,6 +56,8 @@ TEXTO_AYUDA = (
     "• Envíame el *PDF de las bases* de una licitación y te digo qué piden, plazos, garantías y cómo se evalúa.\n"
     "• Toca *📌 Voy a postular* en una licitación y te aviso de sus plazos hasta saber quién ganó. Escribe *AGENDA* para verlas.\n"
     "• Escribe *SE VIENE* para ver qué organismos suelen licitar lo tuyo y podrían publicar pronto (plan Pro).\n"
+    "• Escribe *COMPETENCIA* para ver cuántas licitaciones ganas y quién te gana, a qué precio (plan Pro).\n"
+    "• Escribe *CLIENTES* para ver a quién le vendes y quién debería volver a comprarte pronto (plan Pro).\n"
     "• Escribe *PERFIL* para cambiar qué vendes, tus regiones o tu monto máximo.\n"
     "• Escribe *CUENTA* para ver tu plan o pagar.\n"
     "• Escribe *BAJA* si ya no quieres recibir mensajes."
@@ -60,6 +66,25 @@ TEXTO_AYUDA = (
 
 SALUDOS = ("hola", "ola", "buenas", "buenos", "buen dia", "buen día", "hello", "hi", "saludos", "alo", "aló")
 EJEMPLOS_BIENVENIDA = 3
+
+
+def _guardar_rut(session: Session, empresa: Empresa, texto: str) -> str:
+    """El RUT de la empresa (para su posición frente a la competencia y sus clientes), si aún no tiene uno."""
+    nuevo = rutlib.limpiar(texto)
+    if not nuevo:
+        return "Escríbeme *RUT* y el RUT de tu empresa, por ejemplo: RUT 76.123.456-7"
+    if not rutlib.es_valido(nuevo):
+        return "Ese RUT no es válido: revisa el dígito verificador y vuelve a escribirlo (por ejemplo: RUT 76.123.456-7)."
+    if empresa.rut and rutlib.limpiar(empresa.rut) != nuevo:
+        return (f"Tu cuenta ya tiene el RUT {rutlib.formatear(empresa.rut)}. Si está mal, escríbenos a hola@calza.cl y lo "
+                "corregimos.")
+    otra = session.scalar(select(Empresa.id).where(Empresa.rut == nuevo, Empresa.id != empresa.id))
+    if otra is not None:
+        return "Ese RUT ya está en otra cuenta de Calza. Escríbenos a hola@calza.cl y lo revisamos."
+    empresa.rut = nuevo
+    return (f"Listo, guardé el RUT {rutlib.formatear(nuevo)}. Escribe *CLIENTES* para ver a quién le vendes. Tu "
+            "posición frente a la competencia (*COMPETENCIA*) se arma con los datos de ChileCompra y estará lista en "
+            "unos días.")
 
 
 def es_saludo(comando: str) -> bool:
@@ -297,6 +322,22 @@ def responder(
             return ["🔭 *Se viene* es parte del plan Pro: te aviso qué organismos licitan lo tuyo cada año, semanas "
                     "antes de que publiquen. Escribe *CUENTA* para cambiarte de plan."]
         return [texto_radar(previsiones(session, empresa, momento))]
+
+    if comando in ("competencia", "mi competencia", "posicion", "posición", "mi posicion", "mi posición",
+                   "quien me gana", "quién me gana"):
+        if empresa.plan not in PLANES_CON_PRECIOS:
+            return ["🥊 *Competencia* es parte del plan Pro: cuántas licitaciones ganas, quién te gana y a qué precio "
+                    "ofertó. Escribe *CUENTA* para cambiarte de plan."]
+        return [texto_posicion(empresa, posicion(session, empresa, momento))]
+
+    if comando in ("clientes", "mis clientes"):
+        if empresa.plan not in PLANES_CON_PRECIOS:
+            return ["🤝 *Tus clientes* es parte del plan Pro: a quién le vendes y quién debería volver a comprarte "
+                    "pronto. Escribe *CUENTA* para cambiarte de plan."]
+        return [texto_clientes(empresa, clientes(session, empresa, momento), momento)]
+
+    if comando == "rut" or comando.startswith("rut "):
+        return [_guardar_rut(session, empresa, texto[3:])]
 
     if comando in ("agenda", "mi agenda", "postulaciones", "mis postulaciones"):
         return [texto_agenda(session, empresa, momento)]

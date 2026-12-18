@@ -222,7 +222,7 @@ class Precio(Base):
     unidad: Mapped[str] = mapped_column(String(60), default="")
     precio_unitario: Mapped[float] = mapped_column(Float)
     cantidad: Mapped[float | None] = mapped_column(Float)
-    proveedor_rut: Mapped[str] = mapped_column(String(20), default="")
+    proveedor_rut: Mapped[str] = mapped_column(String(20), default="", index=True)  # "Tus clientes" busca por RUT
     proveedor_nombre: Mapped[str] = mapped_column(Text, default="")
     organismo: Mapped[str] = mapped_column(Text, default="", index=True)
     region: Mapped[str] = mapped_column(String(120), default="")
@@ -231,6 +231,36 @@ class Precio(Base):
     origen: Mapped[str] = mapped_column(String(20), default="", server_default="")
     # Licitación de la que salió la compra (para no contar como compras distintas las órdenes de un mismo contrato).
     codigo_licitacion: Mapped[str] = mapped_column(String(40), default="", server_default="", index=True)
+
+
+class Oferta(Base):
+    """Una oferta de un proveedor por una línea de una licitación, ganadora o no (datos abiertos de ChileCompra).
+
+    Solo se guardan las licitaciones en que ofertó algún cliente: con ellas se arma su posición competitiva (cuántas
+    disputó y ganó, y quién le gana y a qué precio).
+    """
+
+    __tablename__ = "ofertas"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    codigo_licitacion: Mapped[str] = mapped_column(String(40), index=True)
+    nombre_licitacion: Mapped[str] = mapped_column(Text, default="")
+    estado_licitacion: Mapped[str] = mapped_column(String(60), default="")  # "Adjudicada", "Desierta…", "Cerrada"…
+    organismo: Mapped[str] = mapped_column(Text, default="")
+    region: Mapped[str] = mapped_column(String(120), default="")
+    oferentes: Mapped[int | None] = mapped_column(Integer)
+    linea: Mapped[int] = mapped_column(Integer, default=0)  # correlativo de la línea en la licitación
+    codigo_producto: Mapped[str] = mapped_column(String(20), default="")
+    producto: Mapped[str] = mapped_column(Text, default="")
+    unidad: Mapped[str] = mapped_column(String(60), default="")
+    cantidad: Mapped[float | None] = mapped_column(Float)
+    proveedor_rut: Mapped[str] = mapped_column(String(20), default="", index=True)  # limpio: "761234567"
+    proveedor_nombre: Mapped[str] = mapped_column(Text, default="")
+    precio_unitario: Mapped[float | None] = mapped_column(Float)  # en pesos; None si ofertó en otra moneda
+    aceptada: Mapped[bool] = mapped_column(Boolean, default=True)  # False: la oferta fue rechazada (inadmisible)
+    seleccionada: Mapped[bool] = mapped_column(Boolean, default=False)
+    monto_adjudicado: Mapped[float | None] = mapped_column(Float)
+    fecha: Mapped[datetime | None] = mapped_column(DateTime, index=True)  # adjudicación (o cierre, si no se adjudicó)
 
 
 class GuiaGuardada(Base):

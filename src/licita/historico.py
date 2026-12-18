@@ -251,11 +251,12 @@ def meses_hacia_atras(hasta: date, cantidad: int) -> list[tuple[int, int]]:
     return list(reversed(meses))
 
 
-def descargar_mes(anio: int, mes: int, destino: Path, *, http: httpx.Client | None = None) -> Path | None:
+def descargar_mes(anio: int, mes: int, destino: Path, *, http: httpx.Client | None = None,
+                  url_mes: str = URL_MES, prefijo: str = "oc") -> Path | None:
     """Descarga el .zip del mes. None si ChileCompra aún no lo publica."""
     http = http or httpx.Client(timeout=httpx.Timeout(60, read=300), follow_redirects=True)
-    url = URL_MES.format(anio=anio, mes=mes)
-    ruta = destino / f"oc-{anio}-{mes}.zip"
+    url = url_mes.format(anio=anio, mes=mes)
+    ruta = destino / f"{prefijo}-{anio}-{mes}.zip"
     try:
         with http.stream("GET", url) as r:
             if r.status_code == 404:
@@ -267,6 +268,9 @@ def descargar_mes(anio: int, mes: int, destino: Path, *, http: httpx.Client | No
                     f.write(parte)
     except httpx.TransportError as e:
         raise MercadoPublicoError(f"No se pudo descargar {url}: {e}") from e
+    if ruta.stat().st_size == 0:  # ChileCompra a veces deja el archivo vacío mientras lo regenera
+        ruta.unlink()
+        return None
     return ruta
 
 

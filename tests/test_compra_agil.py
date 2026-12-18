@@ -14,7 +14,8 @@ from licita.compra_agil import (
 from licita.conversacion import responder
 from licita.db import Calce, Empresa, Licitacion, Precio, hora_chile
 from licita.precios import FUENTE_COTIZACION, informe_precios, referencia_item, texto_precios
-from licita.ia import AsistenteIA, EvaluacionCalce, EvaluacionesCalce, clasificar_pendientes
+from licita.ia import (AsistenteIA, EvaluacionCalce, EvaluacionesCalce, VerificacionCalce, VerificacionesCalce,
+                       clasificar_pendientes)
 from licita.tareas import ciclo_compra_agil
 from test_whatsapp import WhatsAppFalso
 
@@ -71,9 +72,15 @@ def _ia(puntajes: dict[str, int]):
     def parse(**kwargs):
         llamadas.append(kwargs)
         contenido = kwargs["messages"][0]["content"]
-        evaluaciones = [EvaluacionCalce(codigo=c, puntaje=p, razon="Piden guantes y bolsas: es tu rubro.")
-                        for c, p in puntajes.items() if c in contenido]
-        return SimpleNamespace(stop_reason="end_turn", parsed_output=EvaluacionesCalce(evaluaciones=evaluaciones))
+        if kwargs["output_format"] is VerificacionesCalce:  # la verificación confirma el puntaje del primer filtro
+            salida = VerificacionesCalce(verificaciones=[
+                VerificacionCalce(codigo=c, que_compran="Guantes", lo_que_vende_que_calza="guantes", mismo_oficio=True,
+                                  proporcion="todo", puntaje=p, razon="Piden guantes y bolsas: es tu rubro.")
+                for c, p in puntajes.items() if c in contenido])
+        else:
+            salida = EvaluacionesCalce(evaluaciones=[EvaluacionCalce(codigo=c, puntaje=p, razon="Piden guantes y bolsas: es tu rubro.")
+                                                     for c, p in puntajes.items() if c in contenido])
+        return SimpleNamespace(stop_reason="end_turn", parsed_output=salida)
 
     return AsistenteIA(SimpleNamespace(messages=SimpleNamespace(parse=parse))), llamadas
 

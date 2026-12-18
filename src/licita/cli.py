@@ -37,7 +37,7 @@ from .whatsapp import ErrorWhatsApp, normalizar_telefono
 def _ia(config: Config):
     from .ia import AsistenteIA
 
-    return AsistenteIA(modelo=config.modelo_clasificacion)
+    return AsistenteIA(modelo=config.modelo_clasificacion, modelo_verificacion=config.modelo_verificacion)
 
 
 def cmd_sync(args, config: Config, Sesion) -> int:
@@ -269,7 +269,7 @@ def cmd_servidor(args, config: Config, Sesion) -> int:
     wa = _whatsapp(config) if config.whatsapp_token else None
     # Sin credenciales de Claude el SDK falla en cada llamada: el sitio funciona igual, sin IA.
     hay_ia = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
-    ia = AsistenteIA(modelo=config.modelo_clasificacion) if hay_ia else None
+    ia = AsistenteIA(modelo=config.modelo_clasificacion, modelo_verificacion=config.modelo_verificacion) if hay_ia else None
     router_web = crear_router_web(
         Sesion, mp=mp, ia=ia,
         url_publica=config.url_publica, whatsapp_publico=config.whatsapp_publico,

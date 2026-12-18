@@ -556,6 +556,20 @@ def test_el_cliente_puede_rechazar_el_perfil_propuesto(Sesion, cliente_mp):
     assert texto.startswith("No tengo un cambio pendiente") and e.descripcion == "Insumos de aseo"
 
 
+def test_una_instruccion_de_busqueda_no_reemplaza_el_perfil(Sesion, cliente_mp):
+    """Caso real: "Busca solo los productos especificados" se propuso como perfil, el cliente lo aceptó y su
+    descripción quedó reemplazada por esa frase."""
+    from licita.conversacion import responder
+    from licita.conversacion import Botones
+
+    s = Sesion()
+    e = _empresa_con_resumen(s, cliente_mp)
+    ia = IAIntencion("cambiar_perfil", perfil="Busca solo los productos especificados")
+    respuestas = responder(s, e, "texto", "Busca solo los productos especificados", momento=MOMENTO, ia=ia)
+    assert e.perfil_propuesto == "" and e.descripcion == "Insumos de aseo"
+    assert not any(isinstance(r, Botones) for r in respuestas)  # se le pide describir su negocio, sin botón Sí/No
+
+
 def test_audios_e_imagenes_reciben_una_respuesta_y_no_el_menu(Sesion, cliente_mp):
     from licita.conversacion import responder
 

@@ -1,26 +1,35 @@
 """Motor de calce: encuentra las licitaciones que le sirven a cada empresa.
 
-Funciona en dos etapas para mantener bajo el costo de IA:
+Funciona en tres etapas para mantener bajo el costo de IA sin avisar cosas que no sirven:
 1. Prefiltro sin IA: estado, fecha de cierre, región, monto y coincidencia de palabras clave.
-2. La IA evalúa solo las mejores candidatas y les asigna un puntaje de 0 a 100.
+2. Un modelo económico evalúa las mejores candidatas y les asigna un puntaje de 0 a 100.
+3. Las que pasan el umbral se verifican con el detalle completo y un modelo más capaz, que tiene que nombrar qué
+   producto o servicio de la empresa piden. Solo se avisa lo que pasa esa verificación.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 import unicodedata
 from datetime import datetime
 from typing import Callable
 
+import anthropic
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .db import Calce, Empresa, Licitacion, hora_chile
-from .ia import AsistenteIA
+from .ia import AsistenteIA, ErrorIA, puntaje_verificado
 from .planes import PLANES_CON_COMPRA_AGIL
 
 ESTADO_PUBLICADA = 5
 TIPO_COMPRA_AGIL = "COT"
+
+log = logging.getLogger(__name__)
+
+UMBRAL_VERIFICACION = 60  # desde aquí se le avisaría al cliente: antes se verifica
+LOTE_VERIFICACION = 5
 
 STOPWORDS = {
     "a", "al", "con", "de", "del", "el", "en", "la", "las", "lo", "los", "para", "por", "que", "se",
@@ -169,24 +178,50 @@ def buscar_calces(
     limite: int = 20,
     solo_compra_agil: bool = False,
 ) -> list[Calce]:
-    """Evalúa con IA las mejores candidatas y guarda el resultado."""
+    """Evalúa con IA las mejores candidatas, verifica las que se avisarían y guarda el resultado."""
     seleccion = candidatas(session, empresa, momento=momento, limite=limite, solo_compra_agil=solo_compra_agil)
     if not seleccion:
         return []
     prefiltro = {lic.codigo: p for lic, p in seleccion}
-    evaluaciones = ia.evaluar_calce(empresa, [lic for lic, _ in seleccion], preferencias=preferencias(session, empresa))
+    por_codigo = {lic.codigo: lic for lic, _ in seleccion}
+    prefs = preferencias(session, empresa)
+    evaluaciones = []
+    for ev in ia.evaluar_calce(empresa, [lic for lic, _ in seleccion], preferencias=prefs):
+        if ev.codigo in prefiltro and ev.codigo not in {e.codigo for e in evaluaciones}:  # sin códigos inventados
+            evaluaciones.append(ev)
+    a_verificar = [ev.codigo for ev in evaluaciones if ev.puntaje >= UMBRAL_VERIFICACION]
+    verificadas = _verificar(empresa, ia, [por_codigo[c] for c in a_verificar], prefs)
     nuevos: list[Calce] = []
     for ev in evaluaciones:
-        if ev.codigo not in prefiltro:
-            continue  # código que no enviamos: se descarta
+        puntaje, razon = max(0, min(100, ev.puntaje)), ev.razon
+        if ev.codigo in a_verificar:
+            if ev.codigo not in verificadas:
+                continue  # no se pudo verificar: no se guarda, así se vuelve a evaluar en el próximo ciclo
+            puntaje, razon = verificadas[ev.codigo]
         calce = Calce(
             empresa_id=empresa.id,
             licitacion_codigo=ev.codigo,
-            puntaje=max(0, min(100, ev.puntaje)),
-            razon=ev.razon.strip(),
-            puntaje_prefiltro=prefiltro.pop(ev.codigo),
+            puntaje=puntaje,
+            razon=razon.strip(),
+            puntaje_prefiltro=prefiltro[ev.codigo],
         )
         session.add(calce)
         nuevos.append(calce)
     session.commit()
     return sorted(nuevos, key=lambda c: c.puntaje, reverse=True)
+
+
+def _verificar(empresa: Empresa, ia: AsistenteIA, licitaciones: list[Licitacion],
+               prefs: dict[str, list]) -> dict[str, tuple[int, str]]:
+    """código → (puntaje, razón) verificados. Las de un lote que falla quedan fuera."""
+    resultado: dict[str, tuple[int, str]] = {}
+    for i in range(0, len(licitaciones), LOTE_VERIFICACION):
+        lote = licitaciones[i:i + LOTE_VERIFICACION]
+        codigos = {lic.codigo for lic in lote}
+        try:
+            for v in ia.verificar_calce(empresa, lote, preferencias=prefs):
+                if v.codigo in codigos:
+                    resultado[v.codigo] = (puntaje_verificado(v), v.razon)
+        except (ErrorIA, anthropic.APIError) as e:
+            log.warning("No se pudieron verificar %d calces de la empresa %s: %s", len(lote), empresa.id, e)
+    return resultado

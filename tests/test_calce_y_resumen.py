@@ -1,9 +1,11 @@
+import re
 from datetime import date, datetime
 from types import SimpleNamespace
 
 from licita.calce import buscar_calces, candidatas, puntaje_prefiltro
 from licita.db import Calce, Empresa, Licitacion
-from licita.ia import AsistenteIA, ClasificacionLicitacion, EvaluacionCalce, EvaluacionesCalce, clasificar_pendientes
+from licita.ia import (AsistenteIA, ClasificacionLicitacion, EvaluacionCalce, EvaluacionesCalce, VerificacionCalce,
+                       VerificacionesCalce, clasificar_pendientes)
 from licita.resumen import formato_pesos, razon_corta, resumen_diario, texto_detalle
 from licita.sync import sincronizar_licitaciones
 
@@ -24,6 +26,16 @@ class ClaudeFalso:
         salida = self.respuestas[kwargs["output_format"]]
         salida = salida(kwargs) if callable(salida) else salida
         return SimpleNamespace(stop_reason=self.stop_reason, parsed_output=salida)
+
+
+def confirmar(puntaje=85, razon="Piden detergente, guantes y bolsas: es tu rubro.", **campos):
+    """Verificación falsa: responde por cada licitación recibida, con los mismos campos para todas."""
+    def responder(kwargs):
+        codigos = re.findall(r'"codigo": "([^"]+)"', kwargs["messages"][0]["content"])
+        datos = {"que_compran": "Insumos de aseo", "lo_que_vende_que_calza": "insumos de aseo", "mismo_oficio": True,
+                 "proporcion": "todo", "puntaje": puntaje, "razon": razon, **campos}
+        return VerificacionesCalce(verificaciones=[VerificacionCalce(codigo=c, **datos) for c in codigos])
+    return responder
 
 
 def _empresa_aseo(s):
@@ -74,15 +86,78 @@ def test_buscar_calces_guarda_resultado_y_no_repite(Sesion, cliente_mp):
         EvaluacionesCalce: EvaluacionesCalce(evaluaciones=[
             EvaluacionCalce(codigo="1234-56-LE26", puntaje=130, razon=" Piden detergente, guantes y bolsas: es tu rubro. "),
             EvaluacionCalce(codigo="CODIGO-INVENTADO", puntaje=90, razon="x"),
-        ])
+        ]),
+        VerificacionesCalce: confirmar(puntaje=130, razon=" Piden detergente, guantes y bolsas: es tu rubro. "),
     })
     calces = buscar_calces(s, e, AsistenteIA(falso), momento=MOMENTO)
     assert [(c.licitacion_codigo, c.puntaje) for c in calces] == [("1234-56-LE26", 100)]
     assert calces[0].razon == "Piden detergente, guantes y bolsas: es tu rubro."
     assert "<perfil_empresa>" in falso.llamadas[0]["messages"][0]["content"]
+    # La que se avisaría se verifica con el modelo más capaz, el detalle completo y pensando.
+    verificacion = falso.llamadas[1]
+    assert verificacion["model"] == "claude-sonnet-5-5" and verificacion["output_config"] == {"effort": "medium"}
+    assert "<perfil_empresa>" in verificacion["messages"][0]["content"] and "1234-56-LE26" in verificacion["messages"][0]["content"]
     # Una segunda búsqueda no vuelve a evaluar lo mismo (no gasta IA).
     assert buscar_calces(s, e, AsistenteIA(falso), momento=MOMENTO) == []
-    assert len(falso.llamadas) == 1
+    assert len(falso.llamadas) == 2
+
+
+def _con_primer_filtro(puntaje=80):
+    return EvaluacionesCalce(evaluaciones=[EvaluacionCalce(codigo="1234-56-LE26", puntaje=puntaje, razon="Aseo.")])
+
+
+def test_la_verificacion_descarta_lo_que_no_vende_aunque_comparta_palabras(Sesion, cliente_mp):
+    """Casos reales: a una empresa de perforación diamantada le llegaban pozos de agua y obras de construcción."""
+    from licita.resumen import seleccionar_calces
+
+    s = _cargar(Sesion, cliente_mp)
+    e = _empresa_aseo(s)
+    falso = ClaudeFalso({EvaluacionesCalce: _con_primer_filtro(80),
+                         VerificacionesCalce: confirmar(puntaje=75, lo_que_vende_que_calza="", razon="Piden aseo hospitalario.")})
+    [calce] = buscar_calces(s, e, AsistenteIA(falso), momento=MOMENTO)
+    # Sin un producto suyo pedido, no se avisa aunque el modelo le haya puesto 75.
+    assert calce.puntaje == 30 and calce.razon == "Piden aseo hospitalario."
+    assert seleccionar_calces(s, e, umbral=60, maximo=5, momento=MOMENTO) == []
+
+
+def test_la_verificacion_limita_otro_oficio_y_partes_menores(Sesion, cliente_mp):
+    s = _cargar(Sesion, cliente_mp)
+    e = _empresa_aseo(s)
+    falso = ClaudeFalso({EvaluacionesCalce: _con_primer_filtro(80),
+                         VerificacionesCalce: confirmar(puntaje=80, proporcion="parte_menor")})
+    [calce] = buscar_calces(s, e, AsistenteIA(falso), momento=MOMENTO)
+    assert calce.puntaje == 50
+
+    s.delete(calce)
+    s.commit()
+    falso = ClaudeFalso({EvaluacionesCalce: _con_primer_filtro(80),
+                         VerificacionesCalce: confirmar(puntaje=90, mismo_oficio=False)})
+    [calce] = buscar_calces(s, e, AsistenteIA(falso), momento=MOMENTO)
+    assert calce.puntaje == 30
+
+
+def test_solo_se_verifica_lo_que_se_avisaria(Sesion, cliente_mp):
+    s = _cargar(Sesion, cliente_mp)
+    e = _empresa_aseo(s)
+    falso = ClaudeFalso({EvaluacionesCalce: _con_primer_filtro(45)})
+    [calce] = buscar_calces(s, e, AsistenteIA(falso), momento=MOMENTO)
+    assert calce.puntaje == 45 and len(falso.llamadas) == 1  # bajo el umbral: no gasta en verificar
+
+
+def test_si_la_verificacion_falla_se_reintenta_en_el_proximo_ciclo(Sesion, cliente_mp):
+    from licita.ia import ErrorIA
+
+    s = _cargar(Sesion, cliente_mp)
+    e = _empresa_aseo(s)
+
+    def falla(kwargs):
+        raise ErrorIA("Saldo insuficiente")
+
+    falso = ClaudeFalso({EvaluacionesCalce: _con_primer_filtro(80), VerificacionesCalce: falla})
+    assert buscar_calces(s, e, AsistenteIA(falso), momento=MOMENTO) == []  # no se guarda sin verificar
+    falso = ClaudeFalso({EvaluacionesCalce: _con_primer_filtro(80), VerificacionesCalce: confirmar(puntaje=88)})
+    [calce] = buscar_calces(s, e, AsistenteIA(falso), momento=MOMENTO)
+    assert calce.puntaje == 88
 
 
 def test_resumen_diario_formato_whatsapp(Sesion, cliente_mp):

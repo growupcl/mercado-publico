@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% from "_macros.html" import nav_panel %}
+{% block titulo %}Tu agenda · Calza{% endblock %}
+{% block robots %}noindex, nofollow{% endblock %}
+{% block accion %}<span class="muted">{{ empresa.nombre }}</span>{% endblock %}
+{% block contenido %}
+<div style="max-width:860px" class="pila">
+  {{ nav_panel(token, seccion) }}
+  <h1>Tu agenda de postulaciones</h1>
+  {% if aviso %}<p class="aviso {{ aviso[0] }}" role="status">{{ aviso[1] }}</p>{% endif %}
+  {% if not entradas %}
+    <div class="tarjeta pila" style="gap:8px">
+      <p><strong>Tu agenda está vacía.</strong> Cuando veas una licitación a la que vas a postular, toca <strong>📌 Voy a postular</strong> en
+      <a href="/cuenta/{{ token }}/oportunidades">tus oportunidades</a> o en WhatsApp, y te avisamos de cada plazo hasta saber quién ganó.</p>
+    </div>
+  {% else %}
+  <ul class="lista-lic">
+    {% for e in entradas %}
+    <li class="tarjeta lic pila" style="gap:10px;padding:18px 20px">
+      <h3><a href="{{ e.url_ficha }}" target="_blank" rel="noopener">{{ e.lic.nombre }}</a></h3>
+      <div class="meta">
+        {% if e.lic.organismo %}<span>{{ e.lic.organismo }}</span>{% endif %}
+        {% if e.lic.monto_estimado %}<span>Monto estimado: {{ fmt(e.lic.monto_estimado) }}</span>{% endif %}
+        <span>{{ e.lic.codigo }}</span>
+      </div>
+      {% if e.proximos %}
+        <ul class="check" style="gap:2px">
+          {% for h in e.proximos %}<li><strong>{{ h.nombre }}</strong>: {{ h.cuando.strftime("%d-%m-%Y a las %H:%M") }}</li>{% endfor %}
+        </ul>
+      {% else %}
+        <p class="muted">Cerró: esperando el resultado. Te contamos por WhatsApp quién ganó y a qué precio.</p>
+      {% endif %}
+      {% if e.garantias %}<p style="white-space:pre-line">🔒 <strong>Piden garantía</strong> (te recordamos pedir la boleta {{ dias_garantia }} días antes del cierre):
+{{ e.garantias }}</p>
+      {% elif e.pide_bases %}<p>🔒 La publicación pide garantía. Envíanos el PDF de las bases por WhatsApp y te decimos el monto y la vigencia.</p>{% endif %}
+      <div class="acciones">
+        <form method="post" action="/cuenta/{{ token }}/agenda/{{ e.lic.codigo }}/quitar">
+          <button class="boton secundario chico" type="submit">Quitar de la agenda</button></form>
+        <a href="{{ e.url_ficha }}" target="_blank" rel="noopener">Ver en Mercado Público ↗</a>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  <p class="ayuda">Los recordatorios de cada plazo te llegan por WhatsApp (o por correo, si no pudimos escribirte).</p>
+</div>
+{% endblock %}

@@ -16,9 +16,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from . import legal
+from . import panel
 from . import rut as rutlib
 from .correo import ClienteCorreo, ErrorCorreo
-from .db import Empresa, MandatoPago, Pago, Suscripcion, ahora
+from .agenda import DIAS_GARANTIA, MAXIMO_EN_AGENDA
+from .conversacion import MOTIVOS_DESCARTE, _guardar_rut
+from .db import Empresa, MandatoPago, Pago, Postulacion, Suscripcion, ahora
 from .mercadopago import ClienteMercadoPago, ErrorMercadoPago, verificar_firma
 from .whatsapp import ClienteWhatsApp
 from .notificaciones import correo_bienvenida
@@ -192,7 +195,9 @@ def crear_router_web(
             log.warning("No se pudo enviar el correo de bienvenida a %s: %s", email, e)
 
     def _pagina_cuenta(request: Request, s, empresa, token: str, *, perfil: dict | None = None,
-                       errores_perfil: dict | None = None, perfil_guardado: bool = False, estado: int = 200):
+                       errores_perfil: dict | None = None, perfil_guardado: bool = False, estado: int = 200,
+                       palabras: str | None = None, error_palabras: str = "", previa: panel.VistaPrevia | None = None,
+                       aviso_rut: str = ""):
         suscripcion = suscripcion_de(s, empresa)
         mandato = s.get(MandatoPago, suscripcion.mandato_activo_id) if suscripcion.mandato_activo_id else None
         opciones = []
@@ -219,17 +224,128 @@ def crear_router_web(
             "perfil": perfil or {"descripcion": empresa.descripcion, "regiones": empresa.regiones or [],
                                  "monto_max": empresa.monto_max},
             "perfil_guardado": perfil_guardado, "dias_prueba": DIAS_PRUEBA, "wa_link": wa_link,
+            "palabras": "\n".join(empresa.palabras_clave or []) if palabras is None else palabras,
+            "error_palabras": error_palabras, "previa": previa, "aviso_rut": aviso_rut, "seccion": "cuenta",
         }, status_code=estado)
 
+    def _enlace_invalido(request: Request):
+        return mensaje(request, "Enlace no válido",
+                       "Este enlace de acceso no existe o fue reemplazado. Escribe CUENTA a Calza por WhatsApp para recibir uno nuevo.",
+                       estado=404)
+
     @router.get("/cuenta/{token}", response_class=HTMLResponse)
-    def cuenta(request: Request, token: str, perfil: str = ""):
+    def cuenta(request: Request, token: str, perfil: str = "", palabras: str = ""):
         with Sesion() as s:
             empresa = empresa_por_token(s, token)
             if empresa is None:
-                return mensaje(request, "Enlace no válido",
-                               "Este enlace de acceso no existe o fue reemplazado. Escribe CUENTA a Calza por WhatsApp para recibir uno nuevo.",
-                               estado=404)
-            return _pagina_cuenta(request, s, empresa, token, perfil_guardado=perfil == "guardado")
+                return _enlace_invalido(request)
+            previa = panel.vista_previa(s, empresa) if palabras == "guardadas" else None
+            return _pagina_cuenta(request, s, empresa, token, perfil_guardado=perfil == "guardado", previa=previa)
+
+    # --- Panel: oportunidades, agenda, palabras clave y RUT ---
+
+    AVISOS_PANEL = {
+        "anotada": ("ok", "Listo, quedó en tu agenda: te avisamos por WhatsApp de cada plazo hasta saber quién ganó."),
+        "cerrada": ("", "Esa licitación ya cerró, así que no alcanzas a postular."),
+        "llena": ("", f"Tu agenda ya tiene {MAXIMO_EN_AGENDA} licitaciones: quita alguna para anotar otra."),
+        "quitada": ("ok", "Listo, la sacamos de tu agenda: ya no te avisaremos de sus plazos."),
+        "valorada": ("ok", "Gracias, con esto afinamos las próximas que te mostramos."),
+        "no_existe": ("", "No encontramos esa licitación entre las tuyas."),
+    }
+
+    def _aviso(clave: str) -> tuple[str, str] | None:
+        return AVISOS_PANEL.get(clave)
+
+    @router.get("/cuenta/{token}/oportunidades", response_class=HTMLResponse)
+    def ver_oportunidades(request: Request, token: str, vista: str = "abiertas", orden: str = "puntaje", aviso: str = ""):
+        vista = vista if vista in panel.VISTAS else "abiertas"
+        orden = orden if orden in panel.ORDENES else "puntaje"
+        with Sesion() as s:
+            empresa = empresa_por_token(s, token)
+            if empresa is None:
+                return _enlace_invalido(request)
+            lista = panel.oportunidades(s, empresa, vista=vista, orden=orden)
+            en_agenda = s.query(Postulacion).filter_by(empresa_id=empresa.id, activa=True).count()
+            return plantillas.TemplateResponse(request, "panel_oportunidades.html", {
+                "empresa": empresa, "token": token, "seccion": "oportunidades", "lista": lista, "vista": vista,
+                "orden": orden, "aviso": _aviso(aviso), "motivos": MOTIVOS_DESCARTE, "en_agenda": en_agenda,
+                "urgentes": sum(1 for o in lista if o.dias is not None and o.dias <= 3),
+                "minimo": panel.PUNTAJE_MINIMO,
+            })
+
+    def _volver(token: str, vista: str, orden: str, aviso: str) -> RedirectResponse:
+        vista = vista if vista in panel.VISTAS else "abiertas"
+        orden = orden if orden in panel.ORDENES else "puntaje"
+        return RedirectResponse(f"/cuenta/{token}/oportunidades?vista={vista}&orden={orden}&aviso={aviso}", status_code=303)
+
+    @router.post("/cuenta/{token}/oportunidades/{codigo}/valorar")
+    def valorar_oportunidad(request: Request, token: str, codigo: str, valor: str = Form(""), motivo: str = Form(""),
+                            vista: str = Form("abiertas"), orden: str = Form("puntaje")):
+        with Sesion() as s:
+            empresa = empresa_por_token(s, token)
+            if empresa is None:
+                return _enlace_invalido(request)
+            ok = panel.valorar(s, empresa, codigo, valor, motivo)
+        return _volver(token, vista, orden, "valorada" if ok and valor else ("" if ok else "no_existe"))
+
+    @router.post("/cuenta/{token}/oportunidades/{codigo}/postular")
+    def postular(request: Request, token: str, codigo: str, vista: str = Form("abiertas"), orden: str = Form("puntaje")):
+        with Sesion() as s:
+            empresa = empresa_por_token(s, token)
+            if empresa is None:
+                return _enlace_invalido(request)
+            resultado = panel.postular(s, empresa, codigo)
+        if resultado == "anotada":
+            return RedirectResponse(f"/cuenta/{token}/agenda?aviso=anotada", status_code=303)
+        return _volver(token, vista, orden, resultado)
+
+    @router.get("/cuenta/{token}/agenda", response_class=HTMLResponse)
+    def ver_agenda(request: Request, token: str, aviso: str = ""):
+        with Sesion() as s:
+            empresa = empresa_por_token(s, token)
+            if empresa is None:
+                return _enlace_invalido(request)
+            return plantillas.TemplateResponse(request, "panel_agenda.html", {
+                "empresa": empresa, "token": token, "seccion": "agenda", "entradas": panel.agenda(s, empresa),
+                "aviso": _aviso(aviso), "dias_garantia": DIAS_GARANTIA,
+            })
+
+    @router.post("/cuenta/{token}/agenda/{codigo}/quitar")
+    def quitar_de_la_agenda(request: Request, token: str, codigo: str):
+        with Sesion() as s:
+            empresa = empresa_por_token(s, token)
+            if empresa is None:
+                return _enlace_invalido(request)
+            ok = panel.quitar(s, empresa, codigo)
+        return RedirectResponse(f"/cuenta/{token}/agenda?aviso={'quitada' if ok else 'no_existe'}", status_code=303)
+
+    @router.post("/cuenta/{token}/palabras", response_class=HTMLResponse)
+    def guardar_palabras(request: Request, token: str, palabras: str = Form("")):
+        with Sesion() as s:
+            empresa = empresa_por_token(s, token)
+            if empresa is None:
+                return _enlace_invalido(request)
+            try:
+                panel.guardar_palabras(s, empresa, palabras)
+            except panel.ErrorPalabras as e:
+                return _pagina_cuenta(request, s, empresa, token, palabras=palabras, error_palabras=str(e), estado=422)
+        return RedirectResponse(f"/cuenta/{token}?palabras=guardadas#palabras", status_code=303)
+
+    @router.post("/cuenta/{token}/rut", response_class=HTMLResponse)
+    def guardar_rut(request: Request, token: str, rut: str = Form("")):
+        with Sesion() as s:
+            empresa = empresa_por_token(s, token)
+            if empresa is None:
+                return _enlace_invalido(request)
+            tenia = bool(empresa.rut)
+            texto = _guardar_rut(s, empresa, rut)  # misma validación que el comando RUT por WhatsApp
+            s.commit()
+            if empresa.rut and not tenia:
+                texto = (f"Listo, guardamos el RUT {rutlib.formatear(empresa.rut)}. Tu posición frente a la competencia y "
+                         "tus clientes se arman con los datos de ChileCompra: escribe COMPETENCIA o CLIENTES por WhatsApp.")
+            elif not rutlib.limpiar(rut):
+                texto = "Escribe el RUT de tu empresa, por ejemplo: 76.123.456-7."
+            return _pagina_cuenta(request, s, empresa, token, aviso_rut=texto.replace("*", ""))
 
     def _por_token_correo(s, token: str):
         if not token or len(token) < 20:

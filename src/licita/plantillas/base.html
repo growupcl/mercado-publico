@@ -128,6 +128,15 @@ footer.sitio nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(1
 footer.sitio nav ul{list-style:none;padding:0;margin:6px 0 0;display:flex;flex-direction:column;gap:2px}
 footer.sitio nav a{color:var(--muted)}
 footer.sitio strong{color:var(--ink)}
+.panel-nav{display:flex;flex-wrap:wrap;gap:0 2px;border-bottom:1px solid var(--line)}
+.panel-nav a{padding:10px 12px;text-decoration:none;color:var(--muted);font-weight:600;border-bottom:3px solid transparent;margin-bottom:-1px}
+.panel-nav a[aria-current=page]{color:var(--brand);border-bottom-color:var(--brand)}
+.acciones{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.acciones form{margin:0}
+.boton.chico{padding:8px 14px;font-size:14px}
+details.descartar summary{cursor:pointer;list-style:none}
+details.descartar summary::-webkit-details-marker{display:none}
+details.descartar[open] summary{margin-bottom:8px}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 </style>
 {% block estilos %}{% endblock %}

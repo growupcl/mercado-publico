@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% from "_macros.html" import nav_panel %}
+{% block titulo %}Tus oportunidades · Calza{% endblock %}
+{% block robots %}noindex, nofollow{% endblock %}
+{% block accion %}<span class="muted">{{ empresa.nombre }}</span>{% endblock %}
+{% block contenido %}
+<div style="max-width:860px" class="pila">
+  {{ nav_panel(token, seccion) }}
+  <h1>Tus oportunidades</h1>
+  {% if aviso %}<p class="aviso {{ aviso[0] }}" role="status">{{ aviso[1] }}</p>{% endif %}
+  <div class="cifras">
+    <div class="tarjeta" style="padding:16px 20px"><div class="cifra">{{ lista|length }}</div><div class="muted">{% if vista == "descartadas" %}descartadas, aún abiertas{% else %}abiertas que calzan contigo{% endif %}</div></div>
+    <div class="tarjeta" style="padding:16px 20px"><div class="cifra">{{ urgentes }}</div><div class="muted">cierran en 3 días o menos</div></div>
+    <div class="tarjeta" style="padding:16px 20px"><div class="cifra">{{ en_agenda }}</div><div class="muted"><a href="/cuenta/{{ token }}/agenda">en tu agenda</a></div></div>
+  </div>
+  <div class="acciones" style="justify-content:space-between">
+    <div class="chips" aria-label="Qué mostrar">
+      <a class="chip{% if vista == 'abiertas' %} activo{% endif %}" href="?vista=abiertas&orden={{ orden }}">Para revisar</a>
+      <a class="chip{% if vista == 'descartadas' %} activo{% endif %}" href="?vista=descartadas&orden={{ orden }}">Descartadas</a>
+    </div>
+    <div class="chips" aria-label="Ordenar">
+      <a class="chip{% if orden == 'puntaje' %} activo{% endif %}" href="?vista={{ vista }}&orden=puntaje">Mejor calce primero</a>
+      <a class="chip{% if orden == 'cierre' %} activo{% endif %}" href="?vista={{ vista }}&orden=cierre">Cierre más próximo</a>
+    </div>
+  </div>
+
+  {% if not lista %}
+    <div class="tarjeta pila" style="gap:8px">
+    {% if vista == "descartadas" %}
+      <p>No tienes licitaciones descartadas que sigan abiertas.</p>
+    {% else %}
+      <p><strong>Por ahora no hay licitaciones abiertas que calcen contigo.</strong> Revisamos las nuevas varias veces al día y te avisamos por WhatsApp.</p>
+      <p class="muted">Si crees que se te están pasando cosas, revisa tus <a href="/cuenta/{{ token }}#palabras">palabras clave</a>.</p>
+    {% endif %}
+    </div>
+  {% else %}
+  <ul class="lista-lic">
+    {% for o in lista %}
+    <li class="tarjeta lic pila" style="gap:10px;padding:18px 20px" id="lic-{{ o.lic.codigo }}">
+      <div class="chips">
+        <span class="chip{% if o.calce.puntaje >= 80 %} ok{% endif %}">Calce {{ o.calce.puntaje }}%</span>
+        {% if o.compra_agil %}<span class="chip oro">Compra Ágil</span>{% else %}<span class="chip">Licitación</span>{% endif %}
+        {% if o.dias is not none and o.dias <= 1 %}<span class="chip error">{{ "Cierra hoy" if o.dias <= 0 else "Cierra mañana" }}</span>{% endif %}
+        {% if o.fuera_de_region %}<span class="chip oro">📍 Fuera de tus regiones</span>{% endif %}
+        {% if o.en_agenda %}<span class="chip ok">📌 En tu agenda</span>{% elif o.calce.valoracion == 1 %}<span class="chip ok">👍 Te sirve</span>{% endif %}
+      </div>
+      <h3><a href="{{ o.url_ficha }}" target="_blank" rel="noopener">{{ o.lic.nombre }}</a></h3>
+      <div class="meta">
+        {% if o.lic.organismo %}<span>{{ o.lic.organismo }}</span>{% endif %}
+        {% if o.lic.region %}<span>{{ o.lic.region }}</span>{% endif %}
+        {% if o.lic.monto_estimado %}<span>Monto estimado: {{ fmt(o.lic.monto_estimado) }}</span>{% endif %}
+        <span>{% if o.dias is none %}Sin fecha de cierre{% else %}Cierra el {{ o.lic.fecha_cierre.strftime("%d-%m-%Y a las %H:%M") }}{% if o.dias > 1 %} ({{ o.dias }} días){% endif %}{% endif %}</span>
+        <span>{{ o.lic.codigo }}</span>
+      </div>
+      {% if o.calce.razon %}<p>{{ o.calce.razon }}</p>{% endif %}
+      <div class="acciones">
+        {% if vista == "descartadas" %}
+          <form method="post" action="/cuenta/{{ token }}/oportunidades/{{ o.lic.codigo }}/valorar">
+            <input type="hidden" name="vista" value="{{ vista }}"><input type="hidden" name="orden" value="{{ orden }}">
+            <button class="boton secundario chico" type="submit" name="valor" value="">Volver a mostrarla</button></form>
+        {% else %}
+          {% if not o.en_agenda %}
+          <form method="post" action="/cuenta/{{ token }}/oportunidades/{{ o.lic.codigo }}/postular">
+            <input type="hidden" name="vista" value="{{ vista }}"><input type="hidden" name="orden" value="{{ orden }}">
+            <button class="boton chico" type="submit">📌 Voy a postular</button></form>
+          {% endif %}
+          {% if o.calce.valoracion != 1 %}
+          <form method="post" action="/cuenta/{{ token }}/oportunidades/{{ o.lic.codigo }}/valorar">
+            <input type="hidden" name="vista" value="{{ vista }}"><input type="hidden" name="orden" value="{{ orden }}">
+            <button class="boton secundario chico" type="submit" name="valor" value="+">👍 Me sirve</button></form>
+          {% endif %}
+          <details class="descartar">
+            <summary class="boton secundario chico">👎 No me sirve</summary>
+            <form method="post" action="/cuenta/{{ token }}/oportunidades/{{ o.lic.codigo }}/valorar" class="acciones">
+              <input type="hidden" name="valor" value="-">
+              <input type="hidden" name="vista" value="{{ vista }}"><input type="hidden" name="orden" value="{{ orden }}">
+              <span class="muted">¿Por qué?</span>
+              {% for clave, titulo in motivos.items() %}<button class="boton secundario chico" type="submit" name="motivo" value="{{ clave }}">{{ titulo }}</button>{% endfor %}
+            </form>
+          </details>
+        {% endif %}
+        <a href="{{ o.url_ficha }}" target="_blank" rel="noopener">Ver en Mercado Público ↗</a>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  <p class="ayuda">Aquí ves las licitaciones y Compras Ágiles abiertas que la IA evaluó con {{ minimo }}% o más de calce para tu empresa, incluso las que aún no te llegan en el resumen. Con 👍 y 👎 afinamos lo que te mostramos; si va mal en general, ajusta tus <a href="/cuenta/{{ token }}#palabras">palabras clave</a>.</p>
+</div>
+{% endblock %}

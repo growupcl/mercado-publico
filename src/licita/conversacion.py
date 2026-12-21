@@ -59,10 +59,13 @@ TEXTO_AYUDA = (
     "• Escribe *COMPETENCIA* para ver cuántas licitaciones y Compras Ágiles ganas y quién te gana, a qué precio (plan Pro).\n"
     "• Escribe *CLIENTES* para ver a quién le vendes y quién debería volver a comprarte pronto (plan Pro).\n"
     "• Escribe *PERFIL* para cambiar qué vendes, tus regiones o tu monto máximo.\n"
+    "• Escribe *PANEL* para ver en el computador todas tus oportunidades, tu agenda y tus palabras clave.\n"
     "• Escribe *CUENTA* para ver tu plan o pagar.\n"
     "• Escribe *BAJA* si ya no quieres recibir mensajes."
 )
 
+
+PALABRAS_PANEL = ("panel", "mi panel", "web", "dashboard", "computador", "pagina", "página")
 
 SALUDOS = ("hola", "ola", "buenas", "buenos", "buen dia", "buen día", "hello", "hi", "saludos", "alo", "aló")
 EJEMPLOS_BIENVENIDA = 3
@@ -363,12 +366,17 @@ def responder(
         empresa.whatsapp_activo = True
         return ["¡Bienvenido de vuelta! Mañana temprano recibirás tu resumen de licitaciones."]
 
-    if comando in ("cuenta", "mi cuenta", "pagar", "plan"):
+    if comando in ("cuenta", "mi cuenta", "pagar", "plan") or comando in PALABRAS_PANEL:
         if not url_publica:
             return ["Escríbenos a hola@calza.cl y te ayudamos con tu cuenta."]
         token = generar_token(empresa)
-        return [f"🔐 Este es tu enlace privado para ver tu plan y pagar:\n{url_publica}/cuenta/{token}\n\n"
-                "No lo compartas: funciona como una contraseña. Si pides uno nuevo, el anterior deja de funcionar."]
+        if comando in PALABRAS_PANEL:
+            enlace = (f"💻 Este es tu enlace privado a tu panel de Calza: todas tus oportunidades abiertas, tu agenda "
+                      f"y tus palabras clave, para trabajar desde el computador:\n{url_publica}/cuenta/{token}/oportunidades")
+        else:
+            enlace = (f"🔐 Este es tu enlace privado para ver tu plan y pagar. Ahí también está tu panel con tus "
+                      f"oportunidades y tu agenda:\n{url_publica}/cuenta/{token}")
+        return [enlace + "\n\nNo lo compartas: funciona como una contraseña. Si pides uno nuevo, el anterior deja de funcionar."]
 
     if comando in ("perfil", "mi perfil", "rubro", "rubros"):
         if not url_publica:

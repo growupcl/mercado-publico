@@ -523,7 +523,7 @@ def test_cambiar_perfil_reextrae_palabras_y_reevalua_lo_no_enviado(web):
                    Calce(empresa_id=e.id, licitacion_codigo="B-2", puntaje=70, razon="x")])
         s.commit()
     pagina = cliente.get(f"/cuenta/{token}")
-    assert "Tu perfil" in pagina.text and '<span class="chip">viejo</span>' in pagina.text
+    assert "Tu perfil" in pagina.text and ">viejo</textarea>" in pagina.text  # palabras clave editables
 
     # Solo cambian las regiones: no se llama a la IA, pero lo no enviado se vuelve a evaluar.
     r = cliente.post(f"/cuenta/{token}/perfil", data={"descripcion": FORM["descripcion"], "regiones": ["Maule"],

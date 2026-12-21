@@ -36,3 +36,11 @@
   <button class="boton" type="submit">Ver qué me calza</button>
 </form>
 {%- endmacro %}
+
+{% macro nav_panel(token, seccion) -%}
+<nav class="panel-nav" aria-label="Tu panel">
+  <a href="/cuenta/{{ token }}/oportunidades"{% if seccion == "oportunidades" %} aria-current="page"{% endif %}>Oportunidades</a>
+  <a href="/cuenta/{{ token }}/agenda"{% if seccion == "agenda" %} aria-current="page"{% endif %}>Agenda</a>
+  <a href="/cuenta/{{ token }}"{% if seccion == "cuenta" %} aria-current="page"{% endif %}>Perfil y plan</a>
+</nav>
+{%- endmacro %}

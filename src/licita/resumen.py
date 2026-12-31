@@ -139,16 +139,26 @@ MESES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto
 def correo_resumen(
     empresa: Empresa, filas: list[Fila], *, url_publica: str, enlace_baja: str, whatsapp_publico: str = "",
     momento: datetime | None = None,
+    asunto: str = "",
+    intro: str = "",
+    invitacion: str = "",
+    boton: tuple[str, str] | None = None,
 ) -> tuple[str, str, str]:
-    """(asunto, texto, html) de la copia diaria del resumen por correo."""
+    """(asunto, texto, html) de la copia diaria del resumen por correo.
+
+    El resumen semanal del plan gratis usa su propio `asunto` e `intro`, y una `invitacion` con su `boton`
+    (texto, enlace) en lugar del botón para abrir WhatsApp.
+    """
     momento = hora_chile(momento)
     dia = f"{momento.day} de {MESES[momento.month - 1]}"
     cantidad = "1 licitación nueva" if len(filas) == 1 else f"{len(filas)} licitaciones nuevas"
-    asunto = f"{cantidad.capitalize()} para {empresa.nombre} · {dia}"
+    asunto = asunto or f"{cantidad.capitalize()} para {empresa.nombre} · {dia}"
     e = html.escape
-    wa = f"https://wa.me/{whatsapp_publico}" if whatsapp_publico else ""
+    wa = f"https://wa.me/{whatsapp_publico}" if whatsapp_publico and boton is None else ""
+    intro_texto = intro or f"Hoy encontramos {cantidad} que calzan con tu negocio:"
+    intro_html = e(intro) if intro else f"Hoy encontramos <strong>{e(cantidad)}</strong> que calzan con tu negocio:"
 
-    lineas = [f"Hola {empresa.nombre}:", "", f"Hoy encontramos {cantidad} que calzan con tu negocio:", ""]
+    lineas = [f"Hola {empresa.nombre}:", "", intro_texto, ""]
     bloques = []
     for i, (calce, lic) in enumerate(filas, 1):
         lugar = lugar_de(empresa, lic)
@@ -171,6 +181,8 @@ def correo_resumen(
     if wa:
         lineas += ["Para ver qué piden, precios de referencia o analizar las bases, escribe el número de la licitación "
                    f"al WhatsApp de Calza: {wa}", ""]
+    if invitacion:
+        lineas += [invitacion + (f" {boton[1]}" if boton else ""), ""]
     lineas += [
         "Recibes este correo porque te registraste en Calza (calza.cl). Para no recibir más el resumen por correo:",
         enlace_baja, "", "Equipo Calza · hola@calza.cl",
@@ -180,12 +192,18 @@ def correo_resumen(
                 f'<p style="text-align:center;margin:24px 0"><a href="{e(wa)}" style="background:#0b6e4f;color:#ffffff;'
                 'text-decoration:none;padding:12px 22px;border-radius:6px;font-weight:bold">Abrir WhatsApp</a></p>'
                 if wa else "")
+    if invitacion:
+        boton_wa += f'<p style="font-size:14px">{e(invitacion)}</p>'
+    if boton:
+        boton_wa += (f'<p style="text-align:center;margin:24px 0"><a href="{e(boton[1])}" style="background:#0b6e4f;'
+                     'color:#ffffff;text-decoration:none;padding:12px 22px;border-radius:6px;font-weight:bold">'
+                     f'{e(boton[0])}</a></p>')
     cuerpo_html = f"""<!doctype html>
 <html lang="es"><body style="margin:0;padding:24px;background:#f4f6f8;font-family:Arial,Helvetica,sans-serif;color:#1f2933">
 <div style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:8px;padding:28px">
 <p style="font-size:20px;font-weight:bold;margin:0 0 16px">Calza</p>
 <p>Hola {e(empresa.nombre)}:</p>
-<p>Hoy encontramos <strong>{e(cantidad)}</strong> que calzan con tu negocio:</p>
+<p>{intro_html}</p>
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0">{"".join(bloques)}</table>
 {boton_wa}
 <p style="font-size:13px;color:#52606d">Recibes este correo porque te registraste en Calza.

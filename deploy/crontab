@@ -39,6 +39,8 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 10 9 * * 1      /opt/calza/deploy/tareas.sh radar
 # Lunes 9:25: "Tus clientes" (plan Pro): organismos que deberían volver a comprarle a cada empresa.
 25 9 * * 1      /opt/calza/deploy/tareas.sh clientes
+# Lunes 10:15: resumen semanal del plan gratis (las 3 mejores licitaciones abiertas y qué gana con el plan Pyme).
+15 10 * * 1     /opt/calza/deploy/tareas.sh semanal-gratis
 # Lunes 2:30: todas las ofertas de las licitaciones donde ofertaron los clientes, últimos 12 meses (~5 min).
 30 2 * * 1      /opt/calza/deploy/tareas.sh ofertas --meses 12
 

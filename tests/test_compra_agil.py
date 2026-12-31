@@ -221,13 +221,16 @@ def test_no_alerta_fuera_de_horario_ni_a_planes_sin_compra_agil(Sesion):
         assert wa.enviados == []
 
 
-def test_sin_clientes_pro_no_consulta_la_api(Sesion):
+def test_sin_clientes_pro_igual_trae_el_listado_para_el_sitio_pero_no_pide_detalles(Sesion):
+    # Las fichas públicas de Compras Ágiles traen la mayoría de los registros: no pueden depender de que haya un Pro.
     api = APIFalsa()
     ia, _ = _ia({})
     with Sesion() as s:
         _empresa(s, plan="pyme")
         r = ciclo_compra_agil(s, _cliente(api), ia, None, momento=MOMENTO)
-    assert api.pedidos == [] and r.sync is None
+        assert r.sync is not None and r.sync.nuevas > 0 and r.calces == 0
+        assert api.detalles == []
+        assert s.query(Licitacion).filter(Licitacion.codigo.like("%-COT%")).count() == r.sync.nuevas
 
 
 # --- Precios: cotizaciones de las Compras Ágiles cerradas ---

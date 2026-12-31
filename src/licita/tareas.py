@@ -104,13 +104,16 @@ def ciclo_compra_agil(
     max_detalles: int = 25,
     momento: datetime | None = None,
 ) -> ResultadoCompraAgil:
-    """Compras Ágiles nuevas → calce con IA para los clientes Pro → alertas urgentes. Corre cada 20 minutos."""
+    """Compras Ágiles nuevas → calce con IA para los clientes Pro → alertas urgentes. Corre cada 20 minutos.
+
+    El listado se trae siempre, haya o no clientes Pro: alimenta las fichas públicas del sitio, que son por donde llega
+    la mayoría de los registros. El detalle (más caro en consultas del ticket) solo se pide para lo que le sirve a un
+    cliente Pro; sin clientes Pro no se pide ninguno.
+    """
     resultado = ResultadoCompraAgil()
     empresas = session.scalars(select(Empresa).where(
         Empresa.plan.in_(PLANES_CON_COMPRA_AGIL), Empresa.whatsapp_activo.is_(True),
     )).all()
-    if not empresas:
-        return resultado  # nadie con plan Pro: no gastar consultas del ticket
 
     if cliente is None:
         resultado.errores.append("compra ágil: falta el ticket de Mercado Público")

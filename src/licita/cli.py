@@ -437,6 +437,8 @@ def cmd_compra_agil(args, config: Config, Sesion) -> int:
         else:
             print(f"Alertas enviadas: {r.alertas.alertas} ({r.alertas.plantillas} plantillas, {r.alertas.textos} textos, "
                   f"{r.alertas.errores} errores)")
+    for a in r.avisos:
+        print(f"Aviso: {a}")
     for e in r.errores:
         print(f"Error: {e}", file=sys.stderr)
     return 1 if r.errores else 0

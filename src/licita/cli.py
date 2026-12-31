@@ -161,6 +161,27 @@ def cmd_whatsapp_enviar(args, config: Config, Sesion) -> int:
     return 1 if r.errores and r.errores >= enviados else 0
 
 
+def cmd_semanal_gratis(args, config: Config, Sesion) -> int:
+    from .semanal import enviar_semanal_gratis
+
+    correo = None if args.simular else _correo(config)
+    wa = None if args.simular or not config.whatsapp_token else _whatsapp(config)
+    with Sesion() as s:
+        r = enviar_semanal_gratis(s, _ia(config), wa, correo=correo, url_publica=config.url_publica,
+                                  whatsapp_publico=config.whatsapp_publico, umbral=args.umbral, simular=args.simular)
+        for sem in r.preparados:
+            prueba = " · invita a activar la prueba" if sem.activar_prueba else ""
+            print(f"#{sem.empresa.id} {sem.empresa.nombre}: {sem.total} abiertas que calzan{prueba}")
+            for calce, lic in sem.filas:
+                print(f"   {calce.puntaje}% {lic.codigo} {lic.nombre[:70]}")
+    modo = "SIMULACIÓN (no se envió nada) · " if args.simular else ""
+    print(f"{modo}Resúmenes: {len(r.preparados)} · WhatsApp: {r.whatsapp} · Correos: {r.correos} · "
+          f"Sin calces: {r.sin_novedades} · Ya recibieron esta semana: {r.omitidas}")
+    for e in r.errores:
+        print(f"Error: {e}", file=sys.stderr)
+    return 1 if r.errores and not (r.whatsapp or r.correos) else 0
+
+
 def _correo(config: Config):
     """Cliente de correo si SMTP está configurado; None si no."""
     if not config.smtp_usuario or not config.smtp_clave:
@@ -772,6 +793,11 @@ def construir_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("whatsapp-enviar", help="Envía el resumen diario por WhatsApp a todas las empresas")
     s.add_argument("--umbral", type=int, default=60, help="Puntaje mínimo de calce")
     s.set_defaults(fn=cmd_whatsapp_enviar)
+
+    s = sub.add_parser("semanal-gratis", help="Resumen semanal (3 mejores licitaciones) para las cuentas del plan gratis")
+    s.add_argument("--umbral", type=int, default=60, help="Puntaje mínimo de calce")
+    s.add_argument("--simular", action="store_true", help="Muestra lo que se enviaría, sin enviar nada")
+    s.set_defaults(fn=cmd_semanal_gratis)
 
     s = sub.add_parser("servidor", help="Inicia el sitio web y el receptor de mensajes de WhatsApp")
     s.add_argument("--host", default="0.0.0.0")
